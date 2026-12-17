@@ -1,0 +1,65 @@
+{
+  "abi": "kotocore/1",
+  "tags_normalize": [
+    {
+      "name": "trim_hash_dedupe_case_insensitive",
+      "input": [" #Project-X ", "project-x", "  ", "#", "Q4", "q4", "#FollowUp"],
+      "expected": ["Project-X", "Q4", "FollowUp"]
+    },
+    {
+      "name": "empty_list",
+      "input": [],
+      "expected": []
+    }
+  ],
+  "provenance_refs": {
+    "session": {
+      "id": "eval_s1",
+      "title": "Design Review",
+      "started_at_ms": 1700000000000,
+      "tags": ["#design", "Q4"]
+    },
+    "segments": [
+      {
+        "id": "seg_1",
+        "speaker": "Alice",
+        "start_ms": 1000,
+        "end_ms": 5500,
+        "text": "We agreed to ship the protocol spec on Friday.",
+        "lang": "en",
+        "final": true
+      },
+      {
+        "id": "seg_2",
+        "speaker": "Bob",
+        "start_ms": 6000,
+        "end_ms": 12000,
+        "text": "Memory limit must stay under 24 MiB on mobile.",
+        "lang": "en",
+        "final": true
+      }
+    ],
+    "refs": [
+      {"segment_id": "seg_1", "label": "deadline"},
+      {"segment_id": "seg_2", "start_ms": 7000, "end_ms": 11000, "label": "mem_budget"},
+      {"segment_id": "seg_missing", "label": "broken"},
+      {"start_ms": 6500, "end_ms": 8000, "label": "ts_hit"},
+      {"start_ms": 50000, "label": "ts_only"}
+    ],
+    "expected": [
+      {"segment_id": "seg_1", "valid": true, "start_ms": 1000, "end_ms": 5500},
+      {"segment_id": "seg_2", "valid": true, "start_ms": 7000, "end_ms": 11000},
+      {"segment_id": "seg_missing", "valid": false, "reason": "segment_not_found"},
+      {"segment_id": "seg_2", "valid": true, "start_ms": 6500, "end_ms": 8000},
+      {"segment_id": "", "valid": true, "start_ms": 50000, "end_ms": 50000, "reason": "timestamp_only"}
+    ]
+  },
+  "policy_invariants": {
+    "initial_mode": "passive",
+    "propose_in_passive_status": "pending_approval",
+    "propose_in_agent_auto_status": "approved",
+    "propose_needs_approval_in_agent_auto_status": "pending_approval",
+    "steer_in_agent_auto_interrupts": true,
+    "takeover_from_agent_auto_interrupts": true
+  }
+}

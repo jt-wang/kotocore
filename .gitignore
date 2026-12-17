@@ -1,0 +1,4 @@
+build/
+apple/.build/
+.DS_Store
+*.swp
