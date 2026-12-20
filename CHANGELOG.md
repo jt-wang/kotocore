@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.0
+
+- Added universal remote MCP OAuth 2.1 + Streamable-HTTP/SSE primitives to Go `pkg/kotocore` (`mcp_client.go`, `mcp_oauth.go`):
+  - Full Streamable-HTTP handshake (`initialize` → `notifications/initialized`, `MCP-Protocol-Version: 2025-03-26`, `Mcp-Session-Id`, JSON & SSE parsing, typed `McpHTTPError`, `ValidateMcpEndpointURL`)
+  - `ListRemoteMcpTools` and `CallRemoteMcpTool` helpers with tool annotation parsing (`readOnlyHint`, `destructiveHint`)
+  - RFC 9728 Protected Resource Metadata discovery → RFC 8414 Section 3.1 path-insertion Authorization Server Metadata discovery → RFC 7591 Dynamic Client Registration (DCR) → RFC 8252 ephemeral localhost loopback callback + PKCE S256 (`DiscoverMcpOAuth`, `RegisterMcpOAuthClient`, `GeneratePKCE`, `BuildMcpAuthorizeURL`, `ExchangeMcpOAuthCode`, `RefreshMcpOAuthToken`, `ParseOAuthCallbackInput`, `StartMcpLoopbackServer`)
+- Added pure-Swift, zero-Go MCP connector primitives to `KotoSessionKit` (`apple/Sources/KotoSessionKit/KotoMCPKit.swift`):
+  - `KotoMCPBuiltInCatalog` (Notion, Feishu, Lark, Linear) + `KotoMCPServerConfig`, `KotoMCPTool`, human-friendly `friendlyActionKey`, and `recommendedWriteTool`
+  - `KotoMCPDestination` URL/token parser (Notion UUIDs, Feishu/Lark `fldcn`/`wikcn` tokens, Linear teams)
+  - Provider-aware + JSON-Schema-aware `KotoMCPArgumentMapper` (Notion `pages[]` + `creation_mode: "draft"`, Feishu/Lark dynamic schema `create-doc`, Linear `save_issue`/`save_document`, generic flat-schema Custom MCP, target-aware Markdown stripping)
+  - `KotoMCPSentReceipt` with deep-link URL extraction, persisted backward-compatibly in `KotoMeetingSummary.sentReceipts`
+
 ## v0.2.0
 
 - Added pure-Swift, zero-Go, zero-UI meeting timeline & speaker primitives to `KotoSessionKit` (`apple/Sources/KotoSessionKit/KotoMeetingTimeline.swift`), wire-aligned with `kotocore/1`:

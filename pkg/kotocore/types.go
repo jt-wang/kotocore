@@ -3,7 +3,7 @@ package kotocore
 const (
 	ABIVersion     = "kotocore/1"
 	BackendName    = "go"
-	PackageVersion = "0.2.0"
+	PackageVersion = "0.3.0"
 
 	// DefaultEventRingCap bounds per-session event memory to O(1) over multi-hour meetings.
 	DefaultEventRingCap  = 512

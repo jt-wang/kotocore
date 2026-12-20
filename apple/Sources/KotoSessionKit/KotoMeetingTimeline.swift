@@ -426,6 +426,7 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
     public var refinedBy: String?
     public var segments: [KotoSpeakerSegment]
     public var roster: KotoSpeakerRoster
+    public var sentReceipts: [KotoMCPSentReceipt]
 
     public init(
         title: String = "",
@@ -434,7 +435,8 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         generatedAt: Date? = nil,
         refinedBy: String? = nil,
         segments: [KotoSpeakerSegment] = [],
-        roster: KotoSpeakerRoster = KotoSpeakerRoster()
+        roster: KotoSpeakerRoster = KotoSpeakerRoster(),
+        sentReceipts: [KotoMCPSentReceipt] = []
     ) {
         self.title = title
         self.body = body
@@ -443,6 +445,7 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         self.refinedBy = refinedBy
         self.segments = segments
         self.roster = roster
+        self.sentReceipts = sentReceipts
     }
 
     /// True when the host UI should present the dual-tab Summary | Transcript view.
@@ -484,6 +487,7 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         case refinedBy = "refined_by"
         case segments
         case roster
+        case sentReceipts = "sent_receipts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -495,5 +499,6 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         self.refinedBy = try c.decodeIfPresent(String.self, forKey: .refinedBy)
         self.segments = try c.decodeIfPresent([KotoSpeakerSegment].self, forKey: .segments) ?? []
         self.roster = try c.decodeIfPresent(KotoSpeakerRoster.self, forKey: .roster) ?? KotoSpeakerRoster()
+        self.sentReceipts = try c.decodeIfPresent([KotoMCPSentReceipt].self, forKey: .sentReceipts) ?? []
     }
 }
