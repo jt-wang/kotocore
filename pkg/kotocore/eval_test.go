@@ -367,6 +367,10 @@ func TestEvalE3_McpServerAndRemoteClient(t *testing.T) {
 
 	// 2. Real HTTP + SSE Streamable-HTTP loopback MCP Client test
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		var req RPCRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
@@ -375,16 +379,22 @@ func TestEvalE3_McpServerAndRemoteClient(t *testing.T) {
 		if req.Method == "initialize" {
 			w.Header().Set("Mcp-Session-Id", "sid-loopback-1")
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(st.HandleMcpRPC([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`)))
+			rawReq, _ := json.Marshal(req)
+			_ = json.NewEncoder(w).Encode(st.HandleMcpRPC(rawReq))
 			return
 		}
 		if r.Header.Get("Mcp-Session-Id") != "sid-loopback-1" {
 			http.Error(w, "missing session header", http.StatusBadRequest)
 			return
 		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		// Reply as SSE stream to verify SSE parsing path too.
 		w.Header().Set("Content-Type", "text/event-stream")
-		payload, _ := json.Marshal(st.HandleMcpRPC([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)))
+		rawReq, _ := json.Marshal(req)
+		payload, _ := json.Marshal(st.HandleMcpRPC(rawReq))
 		_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(payload))
 	}))
 	defer srv.Close()

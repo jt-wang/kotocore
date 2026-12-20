@@ -1,23 +1,22 @@
 package kotocore
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
 )
 
 // McpOAuthMetadata describes the discovered OAuth 2.1 endpoints for an MCP server.
@@ -54,41 +53,25 @@ type McpPKCE struct {
 	State     string `json:"state"`
 }
 
-// GeneratePKCE generates a cryptographically random PKCE S256 pair and state token.
+// GeneratePKCE generates a cryptographically random PKCE S256 pair and state token
+// using golang.org/x/oauth2.
 func GeneratePKCE() (McpPKCE, error) {
-	verifierBytes := make([]byte, 32)
-	if _, err := rand.Read(verifierBytes); err != nil {
-		return McpPKCE{}, err
-	}
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
 		return McpPKCE{}, err
 	}
-	verifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	verifier := oauth2.GenerateVerifier()
 	return McpPKCE{
 		Verifier:  verifier,
-		Challenge: challenge,
+		Challenge: oauth2.S256ChallengeFromVerifier(verifier),
 		State:     hex.EncodeToString(stateBytes),
 	}, nil
 }
 
-var wwwAuthParamRE = regexp.MustCompile(`([a-zA-Z0-9_]+)="([^"]*)"`)
-
-func parseWWWAuthenticate(header string) map[string]string {
-	out := map[string]string{}
-	for _, m := range wwwAuthParamRE.FindAllStringSubmatch(header, -1) {
-		if len(m) == 3 {
-			out[strings.ToLower(m[1])] = m[2]
-		}
-	}
-	return out
-}
-
-// DiscoverMcpOAuth performs RFC 9728 Protected Resource Metadata discovery followed
-// by RFC 8414 Authorization Server Metadata discovery (including Section 3.1
-// path-insertion URLs required by path-scoped issuers such as Feishu and Lark).
+// DiscoverMcpOAuth performs RFC 9728 Protected Resource Metadata discovery and
+// RFC 8414 Authorization Server Metadata discovery (including Section 3.1
+// path-insertion URLs required by path-scoped issuers such as Feishu and Lark)
+// backed by the official MCP Go SDK's oauthex and auth packages.
 func DiscoverMcpOAuth(ctx context.Context, client *http.Client, endpoint string) (McpOAuthMetadata, error) {
 	if err := ValidateMcpEndpointURL(endpoint); err != nil {
 		return McpOAuthMetadata{}, err
@@ -106,77 +89,56 @@ func DiscoverMcpOAuth(ctx context.Context, client *http.Client, endpoint string)
 	var prmCandidates []string
 	var scopeFromHeader string
 
-	// Step 1: Probe endpoint with initialize to capture 401 WWW-Authenticate resource_metadata.
-	initBody := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params": map[string]any{
-			"protocolVersion": McpProtocolVersion,
-			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "kotocore", "version": PackageVersion},
-		},
-	}
-	_, _, probeErr := postMcpJSON(ctx, client, endpoint, nil, "", false, initBody)
-	var httpErr *McpHTTPError
-	if errors.As(probeErr, &httpErr) && httpErr.WWWAuthenticate != "" {
-		params := parseWWWAuthenticate(httpErr.WWWAuthenticate)
-		if rm := strings.TrimSpace(params["resource_metadata"]); rm != "" {
-			prmCandidates = append(prmCandidates, rm)
+	// Step 1: Probe endpoint to inspect 401 WWW-Authenticate via official oauthex.ParseWWWAuthenticate.
+	if wwwAuth := probeWWWAuthenticate(ctx, client, endpoint); wwwAuth != "" {
+		if challenges, err := oauthex.ParseWWWAuthenticate([]string{wwwAuth}); err == nil {
+			for _, ch := range challenges {
+				if rm := strings.TrimSpace(ch.Params["resource_metadata"]); rm != "" {
+					prmCandidates = append(prmCandidates, rm)
+				}
+				if sc := strings.TrimSpace(ch.Params["scope"]); sc != "" && scopeFromHeader == "" {
+					scopeFromHeader = sc
+				}
+			}
 		}
-		scopeFromHeader = strings.TrimSpace(params["scope"])
 	}
 
-	// Fallback RFC 9728 well-known locations (path-inserted first, then root).
+	// RFC 9728 well-known locations (path-inserted first, then root).
 	cleanPath := strings.TrimSuffix(parsed.Path, "/")
 	if cleanPath != "" {
 		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+cleanPath)
 	}
 	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
 
-	var prm struct {
-		Resource             string   `json:"resource"`
-		AuthorizationServers []string `json:"authorization_servers"`
-		ScopesSupported      []string `json:"scopes_supported"`
-	}
+	var prm *oauthex.ProtectedResourceMetadata
 	for _, candidate := range dedupeStrings(prmCandidates) {
-		if fetchJSON(ctx, client, candidate, &prm) == nil && len(prm.AuthorizationServers) > 0 {
+		if m, err := oauthex.GetProtectedResourceMetadata(ctx, candidate, endpoint, client); err == nil && m != nil && len(m.AuthorizationServers) > 0 {
+			prm = m
 			break
 		}
 	}
 
-	authServers := prm.AuthorizationServers
-	if len(authServers) == 0 {
+	var authServers []string
+	if prm != nil && len(prm.AuthorizationServers) > 0 {
+		authServers = prm.AuthorizationServers
+	} else {
 		authServers = []string{origin}
 	}
 
-	// Step 2: RFC 8414 Section 3.1 path-insertion FIRST, then OpenID / suffix fallback.
-	var asCandidates []string
+	// Step 2: RFC 8414 / OIDC Authorization Server discovery via official auth.GetAuthServerMetadata.
+	var asMeta *oauthex.AuthServerMeta
 	for _, srv := range authServers {
-		asCandidates = append(asCandidates, rfc8414MetadataURLs(srv)...)
-	}
-
-	var asMeta struct {
-		Issuer                        string   `json:"issuer"`
-		AuthorizationEndpoint         string   `json:"authorization_endpoint"`
-		TokenEndpoint                 string   `json:"token_endpoint"`
-		RegistrationEndpoint          string   `json:"registration_endpoint"`
-		ScopesSupported               []string `json:"scopes_supported"`
-		CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
-	}
-	foundAS := false
-	for _, candidate := range dedupeStrings(asCandidates) {
-		if fetchJSON(ctx, client, candidate, &asMeta) == nil && asMeta.AuthorizationEndpoint != "" && asMeta.TokenEndpoint != "" {
-			foundAS = true
+		if m, err := auth.GetAuthServerMetadata(ctx, srv, client); err == nil && m != nil && m.AuthorizationEndpoint != "" && m.TokenEndpoint != "" {
+			asMeta = m
 			break
 		}
 	}
-	if !foundAS {
+	if asMeta == nil {
 		return McpOAuthMetadata{}, fmt.Errorf("OAuth authorization server metadata not found for %s", endpoint)
 	}
 
 	scope := scopeFromHeader
-	if scope == "" && len(prm.ScopesSupported) > 0 {
+	if scope == "" && prm != nil && len(prm.ScopesSupported) > 0 {
 		scope = strings.Join(prm.ScopesSupported, " ")
 	}
 	if scope == "" && len(asMeta.ScopesSupported) > 0 {
@@ -189,9 +151,9 @@ func DiscoverMcpOAuth(ctx context.Context, client *http.Client, endpoint string)
 			break
 		}
 	}
-	resource := prm.Resource
-	if resource == "" {
-		resource = endpoint
+	resource := endpoint
+	if prm != nil && strings.TrimSpace(prm.Resource) != "" {
+		resource = prm.Resource
 	}
 	return McpOAuthMetadata{
 		Resource:              resource,
@@ -204,26 +166,22 @@ func DiscoverMcpOAuth(ctx context.Context, client *http.Client, endpoint string)
 	}, nil
 }
 
-func rfc8414MetadataURLs(issuer string) []string {
-	parsed, err := url.Parse(strings.TrimSpace(issuer))
-	if err != nil || parsed.Host == "" {
-		return nil
+func probeWWWAuthenticate(ctx context.Context, client *http.Client, endpoint string) string {
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + McpProtocolVersion + `","capabilities":{},"clientInfo":{"name":"kotocore","version":"` + PackageVersion + `"}}}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(initBody))
+	if err != nil {
+		return ""
 	}
-	origin := parsed.Scheme + "://" + parsed.Host
-	p := strings.TrimSuffix(parsed.Path, "/")
-	if p == "" {
-		return []string{
-			origin + "/.well-known/oauth-authorization-server",
-			origin + "/.well-known/openid-configuration",
-		}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", McpProtocolVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
 	}
-	// RFC 8414 Section 3.1: insert well-known segment BEFORE the issuer path.
-	return []string{
-		origin + "/.well-known/oauth-authorization-server" + p,
-		origin + "/.well-known/openid-configuration" + p,
-		origin + p + "/.well-known/openid-configuration",
-		origin + p + "/.well-known/oauth-authorization-server",
-	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.Header.Get("WWW-Authenticate")
 }
 
 func dedupeStrings(in []string) []string {
@@ -242,28 +200,8 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
-func fetchJSON(ctx context.Context, client *http.Client, targetURL string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("http %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(body, out)
-}
-
-// RegisterMcpOAuthClient performs RFC 7591 Dynamic Client Registration (public PKCE client).
+// RegisterMcpOAuthClient performs RFC 7591 Dynamic Client Registration (public
+// PKCE client) via the official MCP Go SDK's oauthex.RegisterClient.
 func RegisterMcpOAuthClient(
 	ctx context.Context,
 	client *http.Client,
@@ -280,73 +218,50 @@ func RegisterMcpOAuthClient(
 	if strings.TrimSpace(clientName) == "" {
 		clientName = "KotoCore"
 	}
-	payload := map[string]any{
-		"client_name":                clientName,
-		"redirect_uris":              []string{redirectURI},
-		"grant_types":                []string{"authorization_code", "refresh_token"},
-		"response_types":             []string{"code"},
-		"token_endpoint_auth_method": "none",
-	}
-	raw, err := json.Marshal(payload)
+	res, err := oauthex.RegisterClient(ctx, registrationEndpoint, &oauthex.ClientRegistrationMetadata{
+		ClientName:              clientName,
+		RedirectURIs:            []string{redirectURI},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: "none",
+	}, client)
 	if err != nil {
-		return McpOAuthClientRegistration{}, err
+		return McpOAuthClientRegistration{}, fmt.Errorf("dynamic client registration failed: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, registrationEndpoint, bytes.NewReader(raw))
-	if err != nil {
-		return McpOAuthClientRegistration{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return McpOAuthClientRegistration{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil {
-		return McpOAuthClientRegistration{}, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return McpOAuthClientRegistration{}, fmt.Errorf("dynamic client registration http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var out struct {
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return McpOAuthClientRegistration{}, err
-	}
-	if strings.TrimSpace(out.ClientID) == "" {
+	if strings.TrimSpace(res.ClientID) == "" {
 		return McpOAuthClientRegistration{}, fmt.Errorf("dynamic client registration returned empty client_id")
 	}
 	return McpOAuthClientRegistration{
-		ClientID:     out.ClientID,
-		ClientSecret: out.ClientSecret,
+		ClientID:     res.ClientID,
+		ClientSecret: res.ClientSecret,
 		RedirectURI:  redirectURI,
 	}, nil
 }
 
-// BuildMcpAuthorizeURL builds the OAuth 2.1 PKCE S256 authorization URL.
+// BuildMcpAuthorizeURL builds the OAuth 2.1 PKCE S256 authorization URL via golang.org/x/oauth2.
 func BuildMcpAuthorizeURL(meta McpOAuthMetadata, clientID, redirectURI string, pkce McpPKCE) (string, error) {
-	u, err := url.Parse(meta.AuthorizationEndpoint)
-	if err != nil {
+	if _, err := url.Parse(meta.AuthorizationEndpoint); err != nil {
 		return "", err
 	}
-	q := u.Query()
-	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
-	q.Set("redirect_uri", redirectURI)
-	q.Set("code_challenge", pkce.Challenge)
-	q.Set("code_challenge_method", "S256")
-	q.Set("state", pkce.State)
+	cfg := oauth2.Config{
+		ClientID:    clientID,
+		RedirectURL: redirectURI,
+		Endpoint: oauth2.Endpoint{
+			AuthURL:  meta.AuthorizationEndpoint,
+			TokenURL: meta.TokenEndpoint,
+		},
+	}
 	if meta.Scope != "" {
-		q.Set("scope", meta.Scope)
+		cfg.Scopes = strings.Fields(meta.Scope)
+	}
+	opts := []oauth2.AuthCodeOption{
+		oauth2.SetAuthURLParam("code_challenge", pkce.Challenge),
+		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	}
 	if meta.Resource != "" {
-		q.Set("resource", meta.Resource)
+		opts = append(opts, oauth2.SetAuthURLParam("resource", meta.Resource))
 	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return cfg.AuthCodeURL(pkce.State, opts...), nil
 }
 
 // ExchangeMcpOAuthCode exchanges an authorization code + PKCE verifier for tokens.

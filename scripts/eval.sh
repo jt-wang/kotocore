@@ -8,12 +8,15 @@ echo "=== [E1-E10] Go Eval Suite (-race) ==="
 go test -v -race ./...
 
 echo ""
-echo "=== [E4] Go Zero-Dependency Check ==="
-if grep -E '^\s*require\b' go.mod >/dev/null 2>&1; then
-  echo "FAIL: core go.mod must have zero external dependencies" >&2
+echo "=== [E4] Go Dependency Allowlist Check (Official MCP Go SDK only) ==="
+DIRECT_DEPS="$(go list -m -f '{{if not .Indirect}}{{if not .Main}}{{.Path}}{{end}}{{end}}' all | sed '/^$/d')"
+BAD_DEPS="$(echo "$DIRECT_DEPS" | grep -Ev '^(github\.com/modelcontextprotocol/go-sdk|golang\.org/x/oauth2)$' || true)"
+if [[ -n "$BAD_DEPS" ]]; then
+  echo "FAIL: unexpected direct dependency in go.mod:" >&2
+  echo "$BAD_DEPS" >&2
   exit 1
 fi
-echo "PASS: go.mod has 0 external dependencies"
+echo "PASS: go.mod contains only official MCP Go SDK + golang.org/x/oauth2"
 
 echo ""
 echo "=== [E4] Go Benchmarks & Allocation Profile ==="

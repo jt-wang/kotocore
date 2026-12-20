@@ -2,83 +2,37 @@ import XCTest
 @testable import KotoSessionKit
 
 final class KotoMCPKitTests: XCTestCase {
-    func testBuiltInCatalogProvidesCuratedPresets() {
-        let presets = KotoMCPBuiltInCatalog.presets
-        XCTAssertEqual(presets.count, 21)
-        XCTAssertEqual(presets.first(where: { $0.id == "notion" })?.endpoint, "https://mcp.notion.com/mcp")
-        XCTAssertEqual(presets.first(where: { $0.id == "feishu" })?.endpoint, "https://mcp.feishu.cn/mcp")
-        XCTAssertEqual(presets.first(where: { $0.id == "lark" })?.endpoint, "https://mcp.larksuite.com/mcp")
-        XCTAssertEqual(presets.first(where: { $0.id == "linear" })?.endpoint, "https://mcp.linear.app/mcp")
-        for preset in presets {
-            XCTAssertFalse(preset.websiteDomain.isEmpty, "Missing websiteDomain for \(preset.id)")
-            XCTAssertNotNil(preset.faviconURL, "Missing faviconURL for \(preset.id)")
-        }
-    }
-
-    func testDirectorySearchAndRegistryParserFilterRemoteServersWithIcons() throws {
-        let docs = KotoMCPDirectorySearch.filter(query: "", category: .docs)
-        XCTAssertTrue(docs.contains(where: { $0.id == "notion" }))
-        XCTAssertTrue(docs.contains(where: { $0.id == "feishu" }))
-        XCTAssertFalse(docs.contains(where: { $0.id == "github" }))
-
-        let zhFeishu = KotoMCPDirectorySearch.filter(query: "飞书", category: .all)
-        XCTAssertTrue(zhFeishu.contains(where: { $0.id == "feishu" }))
-
-        XCTAssertTrue(KotoMCPDirectorySearch.isRemoteURL("https://mcp.example.com/mcp"))
-        XCTAssertFalse(KotoMCPDirectorySearch.isRemoteURL("notion"))
-
-        let registryJSON = """
-        {
-          "servers": [
-            {
-              "server": {
-                "name": "io.example/local-only",
-                "title": "Local Tool",
-                "description": "Stdio only",
-                "remotes": []
-              }
-            },
-            {
-              "server": {
-                "name": "com.acme/notes-mcp",
-                "title": "Acme Notes",
-                "description": "Remote notes server",
-                "websiteUrl": "https://acme.example.com",
-                "icons": [{"src": "https://acme.example.com/icon.png"}],
-                "remotes": [
-                  {"type": "sse", "url": "https://mcp.acme.example.com/sse"},
-                  {"type": "streamable-http", "url": "https://mcp.acme.example.com/mcp"}
-                ]
-              }
-            }
-          ]
-        }
-        """
-        let entries = try KotoMCPRegistryParser.parse(data: Data(registryJSON.utf8))
-        XCTAssertEqual(entries.count, 1)
-        let entry = try XCTUnwrap(entries.first)
-        XCTAssertEqual(entry.displayName, "Acme Notes")
-        XCTAssertEqual(entry.endpoint, "https://mcp.acme.example.com/mcp")
-        XCTAssertEqual(entry.transportType, "streamable-http")
-        XCTAssertEqual(entry.faviconURL?.absoluteString, "https://acme.example.com/icon.png")
-
-        let cfg = entry.toServerConfig()
-        XCTAssertEqual(cfg.kind, .custom)
-        XCTAssertEqual(cfg.iconURL, "https://acme.example.com/icon.png")
-        XCTAssertEqual(cfg.faviconURL?.absoluteString, "https://acme.example.com/icon.png")
-
-        // Legacy v0.3.0 config JSON without websiteDomain/iconURL must still decode cleanly.
+    func testServerConfigDecodesLegacyJSONAndRecommendsWriteToolWithCallerPreferences() throws {
         let legacyCfgJSON = #"{"id":"notion","kind":"notion","name":"Notion","endpoint":"https://mcp.notion.com/mcp","authMode":"oauth","customHeaderName":"Authorization","connected":true,"needsReconnect":false,"accountLabel":"","defaultTool":"","contentScope":"summary_and_transcript","discoveredTools":[]}"#
         let decodedLegacy = try JSONDecoder().decode(KotoMCPServerConfig.self, from: Data(legacyCfgJSON.utf8))
         XCTAssertEqual(decodedLegacy.id, "notion")
-        XCTAssertNotNil(decodedLegacy.faviconURL)
+        XCTAssertEqual(decodedLegacy.kind, .notion)
+        XCTAssertTrue(decodedLegacy.connected)
+
+        let jiraTools = [
+            KotoMCPTool(name: "list_projects", readOnlyHint: true),
+            KotoMCPTool(name: "add_comment", readOnlyHint: false),
+            KotoMCPTool(name: "createJiraIssue", readOnlyHint: false),
+        ]
+        let picked = KotoMCPTool.recommendedWriteTool(from: jiraTools, preferredTools: ["createJiraIssue", "create_issue"])
+        XCTAssertEqual(picked?.name, "createJiraIssue")
+
+        let cfg = KotoMCPServerConfig(
+            id: "jira",
+            kind: .custom,
+            name: "Jira",
+            endpoint: "https://mcp.atlassian.com/v1/mcp",
+            discoveredTools: jiraTools
+        )
+        XCTAssertEqual(cfg.resolvedTool(preferredTools: ["createJiraIssue"])?.name, "createJiraIssue")
+        XCTAssertEqual(cfg.resolvedTool?.name, "add_comment")
     }
 
     func testNotionArgumentMappingUsesDraftWhenNoDestinationAndStripsDuplicateHeading() throws {
         let payload = KotoMCPPayload(
             title: "Weekly Sync",
-            summary: "# Weekly Sync\n\nAligned on v0.3.0 timeline.",
-            todos: ["Ship v0.3.0"],
+            summary: "# Weekly Sync\n\nAligned on v0.6.0 timeline.",
+            todos: ["Ship v0.6.0"],
             transcript: "Alice: Let's ship today.",
             scope: .summaryOnly
         )
@@ -98,8 +52,8 @@ final class KotoMCPKitTests: XCTestCase {
         XCTAssertEqual(props["title"] as? String, "Weekly Sync")
         let content = try XCTUnwrap(pages[0]["content"] as? String)
         XCTAssertFalse(content.hasPrefix("# Weekly Sync"))
-        XCTAssertTrue(content.contains("Aligned on v0.3.0 timeline."))
-        XCTAssertTrue(content.contains("- [ ] Ship v0.3.0"))
+        XCTAssertTrue(content.contains("Aligned on v0.6.0 timeline."))
+        XCTAssertTrue(content.contains("- [ ] Ship v0.6.0"))
     }
 
     func testFeishuDestinationParserAndCreateDocMapping() throws {
@@ -149,61 +103,5 @@ final class KotoMCPKitTests: XCTestCase {
         let decoded = try JSONDecoder().decode(KotoMeetingSummary.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decoded.title, "Old Meeting")
         XCTAssertTrue(decoded.sentReceipts.isEmpty)
-    }
-
-    func testCatalogFilterScopesDirectoryCategoriesAndRegistryAndPreferredToolsForCustomPresets() throws {
-        let notesAndTasks = KotoMCPCatalogFilter(
-            allowedUseCases: [.notesAndDocs, .tasksAndIssues],
-            excludedIDs: ["canva", "box"],
-            allowRegistrySearch: false,
-            allowCustomURL: true
-        )
-        let scoped = KotoMCPDirectorySearch.filter(filter: notesAndTasks)
-        let ids = Set(scoped.map(\.id))
-        XCTAssertEqual(ids, ["notion", "feishu", "lark", "confluence", "linear", "jira", "asana"])
-        XCTAssertFalse(ids.contains("stripe"))
-        XCTAssertFalse(ids.contains("supabase"))
-        XCTAssertFalse(ids.contains("github"))
-        XCTAssertFalse(ids.contains("slack"))
-
-        XCTAssertEqual(KotoMCPDirectorySearch.availableCategories(filter: notesAndTasks), [.all, .docs, .tasks])
-        XCTAssertNil(KotoMCPRegistryParser.searchURL(query: "stripe", filter: notesAndTasks))
-        XCTAssertTrue(notesAndTasks.allowsCustomEndpoint("https://mcp.internal.example.com/mcp"))
-
-        let filteredWithRegistry = KotoMCPCatalogFilter(
-            allowedUseCases: [.notesAndDocs],
-            allowRegistrySearch: true
-        )
-        let stripeEntry = KotoMCPRegistryEntry(
-            id: "stripe",
-            name: "com.stripe/mcp",
-            title: "Stripe",
-            description: "Payments",
-            endpoint: "https://mcp.stripe.com",
-            transportType: "streamable-http",
-            websiteDomain: "stripe.com"
-        )
-        let notesEntry = KotoMCPRegistryEntry(
-            id: "notes",
-            name: "com.acme/notes",
-            title: "Acme Notes",
-            description: "Notes",
-            endpoint: "https://mcp.acme.example.com/mcp",
-            transportType: "streamable-http",
-            websiteDomain: "acme.example.com"
-        )
-        let regFiltered = KotoMCPDirectorySearch.filter(
-            registryEntries: [stripeEntry, notesEntry],
-            filter: filteredWithRegistry
-        )
-        XCTAssertEqual(regFiltered.map(\.id), ["notes"])
-
-        let jiraTools = [
-            KotoMCPTool(name: "list_projects", readOnlyHint: true),
-            KotoMCPTool(name: "add_comment", readOnlyHint: false),
-            KotoMCPTool(name: "createJiraIssue", readOnlyHint: false),
-        ]
-        let picked = KotoMCPBuiltInCatalog.recommendedWriteTool(forPresetID: "jira", kind: .custom, tools: jiraTools)
-        XCTAssertEqual(picked?.name, "createJiraIssue")
     }
 }

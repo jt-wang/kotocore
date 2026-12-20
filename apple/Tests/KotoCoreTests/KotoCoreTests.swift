@@ -121,4 +121,31 @@ final class KotoCoreTests: XCTestCase {
         XCTAssertEqual(live.primaryLine, "KotoCore runs natively from Swift without Flutter.")
         XCTAssertEqual(live.secondaryLine, "Host")
     }
+
+    func testLiveActivityThrottleTrailingFlushPreservesFinalCaption() {
+        let throttle = LiveActivityThrottle(minIntervalSeconds: 1.5)
+        let s1 = KotoLiveState(state: "active", stage: "transcribe:stream", controlMode: "live", primaryLine: "First sentence")
+        let s2 = KotoLiveState(state: "active", stage: "transcribe:stream", controlMode: "live", primaryLine: "Second sentence")
+        let s3 = KotoLiveState(state: "active", stage: "transcribe:stream", controlMode: "live", primaryLine: "Final sentence")
+        let paused = KotoLiveState(state: "paused", stage: "transcribe:stream", controlMode: "live", primaryLine: "Final sentence")
+
+        XCTAssertEqual(throttle.evaluate(s1, nowSeconds: 10.0), .emitNow)
+        XCTAssertEqual(throttle.evaluate(s1, nowSeconds: 10.2), .suppress)
+        if case .deferTrailing(let delay) = throttle.evaluate(s2, nowSeconds: 10.4) {
+            XCTAssertGreaterThan(delay, 1.0)
+        } else {
+            XCTFail("Expected deferTrailing for rapid caption update")
+        }
+        // Newer caption supersedes pending trailing snapshot.
+        if case .deferTrailing = throttle.evaluate(s3, nowSeconds: 10.8) {
+            // ok
+        } else {
+            XCTFail("Expected deferTrailing for superseding caption")
+        }
+        // Trailing flush emits the latest sentence, never dropping it.
+        XCTAssertEqual(throttle.consumePending(nowSeconds: 11.6), s3)
+        XCTAssertNil(throttle.consumePending(nowSeconds: 11.7))
+        // State transition bypasses throttle immediately.
+        XCTAssertEqual(throttle.evaluate(paused, nowSeconds: 11.8), .emitNow)
+    }
 }

@@ -1,16 +1,19 @@
 package kotocore
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -63,8 +66,8 @@ func ValidateMcpEndpointURL(raw string) error {
 	}
 }
 
-// McpRemoteReq invokes a remote Streamable-HTTP MCP server (e.g. Notion,
-// Feishu, Lark, Linear, or any user-configured MCP endpoint).
+// McpRemoteReq invokes a remote Streamable-HTTP MCP server using the official
+// Model Context Protocol Go SDK (github.com/modelcontextprotocol/go-sdk/mcp).
 type McpRemoteReq struct {
 	Endpoint  string            `json:"endpoint"`
 	Headers   map[string]string `json:"headers,omitempty"`
@@ -83,13 +86,137 @@ type McpRemoteTool struct {
 	DestructiveHint bool            `json:"destructiveHint,omitempty"`
 }
 
-// CallRemoteMcp performs Streamable-HTTP MCP handshake (initialize +
-// notifications/initialized) + JSON-RPC call (supporting JSON and SSE replies).
-func CallRemoteMcp(req McpRemoteReq) (map[string]any, error) {
-	if err := ValidateMcpEndpointURL(req.Endpoint); err != nil {
+// mcpHeaderRecorder injects custom headers, enforces MaxMcpResponseBytes on
+// mobile, and captures non-2xx WWW-Authenticate details so callers receive
+// structured *McpHTTPError values for 401 refresh and RFC 9728 discovery.
+type mcpHeaderRecorder struct {
+	base    http.RoundTripper
+	headers map[string]string
+
+	mu      sync.Mutex
+	lastErr *McpHTTPError
+}
+
+func (r *mcpHeaderRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	for k, v := range r.headers {
+		clone.Header.Set(k, v)
+	}
+	base := r.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	resp, err := base.RoundTrip(clone)
+	if err != nil {
 		return nil, err
 	}
-	endpoint := strings.TrimSpace(req.Endpoint)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if req.Method != http.MethodDelete {
+			snippet := string(body)
+			if len(snippet) > 400 {
+				snippet = snippet[:400]
+			}
+			r.mu.Lock()
+			r.lastErr = &McpHTTPError{
+				StatusCode:      resp.StatusCode,
+				WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
+				Body:            snippet,
+			}
+			r.mu.Unlock()
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+	} else if resp.Body != nil {
+		resp.Body = &limitedReadCloser{
+			Reader: io.LimitReader(resp.Body, MaxMcpResponseBytes),
+			Closer: resp.Body,
+		}
+	}
+	return resp, nil
+}
+
+func (r *mcpHeaderRecorder) recordedError() *McpHTTPError {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastErr
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func connectOfficialMcp(ctx context.Context, req McpRemoteReq) (*mcp.ClientSession, *mcpHeaderRecorder, error) {
+	if err := ValidateMcpEndpointURL(req.Endpoint); err != nil {
+		return nil, nil, err
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = DefaultMcpTimeoutMs * time.Millisecond
+	}
+	recorder := &mcpHeaderRecorder{
+		base:    http.DefaultTransport,
+		headers: req.Headers,
+	}
+	httpClient := &http.Client{
+		Timeout:   timeout,
+		Transport: recorder,
+	}
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             strings.TrimSpace(req.Endpoint),
+		HTTPClient:           httpClient,
+		MaxRetries:           -1,   // bounded single-shot mobile calls
+		DisableStandaloneSSE: true, // mobile-friendly request-response only
+		MaxEventSize:         MaxMcpResponseBytes,
+	}
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "kotocore",
+		Version: PackageVersion,
+	}, nil)
+	session, err := client.Connect(ctx, transport, &mcp.ClientSessionOptions{
+		ProtocolVersion: McpProtocolVersion,
+	})
+	if err != nil {
+		if httpErr := recorder.recordedError(); httpErr != nil {
+			return nil, recorder, fmt.Errorf("mcp initialize failed: %w", httpErr)
+		}
+		return nil, recorder, fmt.Errorf("mcp initialize failed: %w", err)
+	}
+	return session, recorder, nil
+}
+
+func wrapRecordedError(recorder *mcpHeaderRecorder, err error) error {
+	if err == nil {
+		return nil
+	}
+	if recorder != nil {
+		if httpErr := recorder.recordedError(); httpErr != nil {
+			var existing *McpHTTPError
+			if !errors.As(err, &existing) {
+				return fmt.Errorf("%w: %v", httpErr, err)
+			}
+		}
+	}
+	return err
+}
+
+func toMap(v any) (map[string]any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CallRemoteMcp connects via the official MCP Go SDK Streamable-HTTP transport
+// and executes standard MCP methods ("initialize", "tools/list", "tools/call",
+// "resources/list", "prompts/list", "ping").
+func CallRemoteMcp(req McpRemoteReq) (map[string]any, error) {
 	method := strings.TrimSpace(req.Method)
 	if method == "" {
 		return nil, fmt.Errorf("method is required")
@@ -101,105 +228,133 @@ func CallRemoteMcp(req McpRemoteReq) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: timeout}
-
-	sessionID := ""
-	if method != "initialize" {
-		initBody := map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "initialize",
-			"params": map[string]any{
-				"protocolVersion": McpProtocolVersion,
-				"capabilities":    map[string]any{},
-				"clientInfo": map[string]any{
-					"name":    "kotocore",
-					"version": PackageVersion,
-				},
-			},
-		}
-		_, sid, err := postMcpJSON(ctx, client, endpoint, req.Headers, "", false, initBody)
-		if err != nil {
-			return nil, fmt.Errorf("mcp initialize failed: %w", err)
-		}
-		sessionID = sid
-
-		// Send MCP notifications/initialized; ignore 202/204/empty body per spec.
-		notifyBody := map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "notifications/initialized",
-		}
-		_, sidAfterNotify, _ := postMcpJSON(ctx, client, endpoint, req.Headers, sessionID, true, notifyBody)
-		if sidAfterNotify != "" {
-			sessionID = sidAfterNotify
-		}
-	}
-
-	callBody := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  method,
-		"params":  req.Params,
-	}
-	rpcResp, _, err := postMcpJSON(ctx, client, endpoint, req.Headers, sessionID, false, callBody)
+	session, recorder, err := connectOfficialMcp(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if errObj, ok := rpcResp["error"].(map[string]any); ok {
-		return nil, fmt.Errorf("mcp error %v: %v", errObj["code"], errObj["message"])
+	defer session.Close()
+
+	sid := session.ID()
+	switch method {
+	case "initialize":
+		resMap, err := toMap(session.InitializeResult())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": sid, "result": resMap}, nil
+	case "ping":
+		if err := session.Ping(ctx, &mcp.PingParams{}); err != nil {
+			return nil, wrapRecordedError(recorder, err)
+		}
+		return map[string]any{"session_id": sid, "result": map[string]any{}}, nil
+	case "tools/list":
+		var all []*mcp.Tool
+		for tool, iterErr := range session.Tools(ctx, &mcp.ListToolsParams{}) {
+			if iterErr != nil {
+				return nil, wrapRecordedError(recorder, iterErr)
+			}
+			all = append(all, tool)
+		}
+		resMap, err := toMap(&mcp.ListToolsResult{Tools: all})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": sid, "result": resMap}, nil
+	case "tools/call":
+		name, _ := req.Params["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("tool name is required")
+		}
+		args := req.Params["arguments"]
+		if args == nil {
+			args = map[string]any{}
+		}
+		callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      name,
+			Arguments: args,
+		})
+		if err != nil {
+			return nil, wrapRecordedError(recorder, err)
+		}
+		resMap, err := toMap(callRes)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": sid, "result": resMap}, nil
+	case "resources/list":
+		res, err := session.ListResources(ctx, &mcp.ListResourcesParams{})
+		if err != nil {
+			return nil, wrapRecordedError(recorder, err)
+		}
+		resMap, err := toMap(res)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": sid, "result": resMap}, nil
+	case "prompts/list":
+		res, err := session.ListPrompts(ctx, &mcp.ListPromptsParams{})
+		if err != nil {
+			return nil, wrapRecordedError(recorder, err)
+		}
+		resMap, err := toMap(res)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": sid, "result": resMap}, nil
+	default:
+		return nil, fmt.Errorf("unsupported mcp method %q", method)
 	}
-	return map[string]any{
-		"session_id": sessionID,
-		"result":     rpcResp["result"],
-	}, nil
 }
 
-// ListRemoteMcpTools connects to a remote MCP endpoint and parses its tools/list response.
+// ListRemoteMcpTools connects to a remote MCP endpoint via the official MCP Go
+// SDK, automatically following tools/list pagination.
 func ListRemoteMcpTools(req McpRemoteReq) ([]McpRemoteTool, string, error) {
-	req.Method = "tools/list"
-	if req.Params == nil {
-		req.Params = map[string]any{}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = DefaultMcpTimeoutMs * time.Millisecond
 	}
-	resp, err := CallRemoteMcp(req)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	session, recorder, err := connectOfficialMcp(ctx, req)
 	if err != nil {
 		return nil, "", err
 	}
-	sessionID, _ := resp["session_id"].(string)
-	resultMap, _ := resp["result"].(map[string]any)
-	rawTools, _ := resultMap["tools"].([]any)
-	tools := make([]McpRemoteTool, 0, len(rawTools))
-	for _, entry := range rawTools {
-		m, ok := entry.(map[string]any)
-		if !ok {
+	defer session.Close()
+
+	tools := make([]McpRemoteTool, 0, 16)
+	for t, iterErr := range session.Tools(ctx, &mcp.ListToolsParams{}) {
+		if iterErr != nil {
+			return nil, "", wrapRecordedError(recorder, iterErr)
+		}
+		if t == nil || strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		name, _ := m["name"].(string)
-		if strings.TrimSpace(name) == "" {
-			continue
+		item := McpRemoteTool{
+			Name:        strings.TrimSpace(t.Name),
+			Title:       strings.TrimSpace(t.Title),
+			Description: strings.TrimSpace(t.Description),
 		}
-		tool := McpRemoteTool{
-			Name:        name,
-			Title:       stringField(m, "title"),
-			Description: stringField(m, "description"),
-		}
-		if schema, ok := m["inputSchema"]; ok && schema != nil {
-			if b, err := json.Marshal(schema); err == nil {
-				tool.InputSchema = b
+		if t.InputSchema != nil {
+			if raw, err := json.Marshal(t.InputSchema); err == nil {
+				item.InputSchema = raw
 			}
 		}
-		if ann, ok := m["annotations"].(map[string]any); ok {
-			if tool.Title == "" {
-				tool.Title = stringField(ann, "title")
+		if t.Annotations != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(t.Annotations.Title)
 			}
-			tool.ReadOnlyHint, _ = ann["readOnlyHint"].(bool)
-			tool.DestructiveHint, _ = ann["destructiveHint"].(bool)
+			item.ReadOnlyHint = t.Annotations.ReadOnlyHint
+			if t.Annotations.DestructiveHint != nil {
+				item.DestructiveHint = *t.Annotations.DestructiveHint
+			}
 		}
-		tools = append(tools, tool)
+		tools = append(tools, item)
 	}
-	return tools, sessionID, nil
+	return tools, session.ID(), nil
 }
 
-// CallRemoteMcpTool invokes tools/call on a remote MCP server.
+// CallRemoteMcpTool invokes tools/call on a remote MCP server via the official SDK.
 func CallRemoteMcpTool(req McpRemoteReq, toolName string, arguments map[string]any) (map[string]any, error) {
 	if strings.TrimSpace(toolName) == "" {
 		return nil, fmt.Errorf("tool name is required")
@@ -213,115 +368,4 @@ func CallRemoteMcpTool(req McpRemoteReq, toolName string, arguments map[string]a
 		"arguments": arguments,
 	}
 	return CallRemoteMcp(req)
-}
-
-func stringField(m map[string]any, key string) string {
-	v, _ := m[key].(string)
-	return strings.TrimSpace(v)
-}
-
-func postMcpJSON(
-	ctx context.Context,
-	client *http.Client,
-	endpoint string,
-	headers map[string]string,
-	sessionID string,
-	allowEmptyBody bool,
-	payload map[string]any,
-) (map[string]any, string, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, "", err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return nil, "", err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json, text/event-stream")
-	httpReq.Header.Set("MCP-Protocol-Version", McpProtocolVersion)
-	if sessionID != "" {
-		httpReq.Header.Set("Mcp-Session-Id", sessionID)
-	}
-	for k, v := range headers {
-		httpReq.Header.Set(k, v)
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-
-	limited := io.LimitReader(resp.Body, MaxMcpResponseBytes)
-	bodyBytes, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := string(bodyBytes)
-		if len(snippet) > 400 {
-			snippet = snippet[:400]
-		}
-		return nil, "", &McpHTTPError{
-			StatusCode:      resp.StatusCode,
-			WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
-			Body:            snippet,
-		}
-	}
-	newSid := resp.Header.Get("Mcp-Session-Id")
-	if newSid == "" {
-		newSid = sessionID
-	}
-	if allowEmptyBody && len(bytes.TrimSpace(bodyBytes)) == 0 {
-		return map[string]any{}, newSid, nil
-	}
-
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "text/event-stream") {
-		parsed, err := parseSSEDataJSON(bodyBytes)
-		if err != nil {
-			return nil, newSid, err
-		}
-		return parsed, newSid, nil
-	}
-	var out map[string]any
-	if err := json.Unmarshal(bodyBytes, &out); err != nil {
-		return nil, newSid, fmt.Errorf("invalid mcp json: %w", err)
-	}
-	return out, newSid, nil
-}
-
-func parseSSEDataJSON(body []byte) (map[string]any, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	var dataBuf strings.Builder
-	var last map[string]any
-	flush := func() {
-		if dataBuf.Len() == 0 {
-			return
-		}
-		var m map[string]any
-		if json.Unmarshal([]byte(dataBuf.String()), &m) == nil {
-			last = m
-		}
-		dataBuf.Reset()
-	}
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			if dataBuf.Len() > 0 {
-				dataBuf.WriteByte('\n')
-			}
-			dataBuf.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	flush()
-	if last == nil {
-		return nil, fmt.Errorf("no JSON payload found in SSE stream")
-	}
-	return last, nil
 }

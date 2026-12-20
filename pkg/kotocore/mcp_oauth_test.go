@@ -43,6 +43,7 @@ func TestDiscoverMcpOAuthRFC8414PathInsertion(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"code":-32010,"message":"oauth required"}}`))
 		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"resource":              srv.URL + "/mcp",
 				"authorization_servers": []string{srv.URL + "/tenant/mcp"},
@@ -50,15 +51,18 @@ func TestDiscoverMcpOAuthRFC8414PathInsertion(t *testing.T) {
 			})
 		case "/.well-known/oauth-authorization-server/tenant/mcp":
 			// RFC 8414 Section 3.1 path-insertion (exact pattern used by Feishu & Lark!)
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issuer":                                srv.URL + "/tenant/mcp",
 				"authorization_endpoint":                srv.URL + "/oauth/v2/authorize",
 				"token_endpoint":                        srv.URL + "/oauth/v3/token",
 				"registration_endpoint":                 srv.URL + "/open-apis/app/v1/dcr",
+				"response_types_supported":              []string{"code"},
 				"code_challenge_methods_supported":      []string{"S256"},
 				"token_endpoint_auth_methods_supported": []string{"none"},
 			})
 		case "/open-apis/app/v1/dcr":
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"client_id": "cli_test_12345",
@@ -108,10 +112,11 @@ func TestCallRemoteMcpSendsInitializedAndParsesSSE(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
-				"id":      1,
+				"id":      body["id"],
 				"result": map[string]any{
 					"protocolVersion": "2025-03-26",
-					"serverInfo":      map[string]any{"name": "mock-mcp"},
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "mock-mcp", "version": "1.0.0"},
 				},
 			})
 		case "notifications/initialized":
@@ -123,7 +128,14 @@ func TestCallRemoteMcpSendsInitializedAndParsesSSE(t *testing.T) {
 				t.Errorf("missing Mcp-Session-Id")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"create-doc\",\"description\":\"Create doc\"}]}}\n\n"))
+			respPayload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      body["id"],
+				"result": map[string]any{
+					"tools": []map[string]any{{"name": "create-doc", "description": "Create doc", "inputSchema": map[string]any{"type": "object"}}},
+				},
+			})
+			_, _ = w.Write([]byte("event: message\ndata: " + string(respPayload) + "\n\n"))
 		default:
 			http.Error(w, "unknown method", http.StatusBadRequest)
 		}

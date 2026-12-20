@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.0
+
+- **Adopted official Model Context Protocol Go SDK (`github.com/modelcontextprotocol/go-sdk v1.9.1`)** in `pkg/kotocore` (`mcp_client.go`, `mcp_oauth.go`):
+  - Replaced hand-rolled Streamable-HTTP JSON-RPC/SSE client with `mcp.StreamableClientTransport` (`DisableStandaloneSSE: true`, automatic `tools/list` pagination, `CallTool`, bounded mobile response limits, structured `McpHTTPError` preservation)
+  - Backed OAuth 2.1 discovery & dynamic registration with official `oauthex.ParseWWWAuthenticate`, `oauthex.GetProtectedResourceMetadata`, `auth.GetAuthServerMetadata` (RFC 8414 Section 3.1 path insertion), `oauthex.RegisterClient`, and `golang.org/x/oauth2` PKCE
+  - Stripped native dylib measured at **7.71 MiB** (< 8 MiB budget)
+- **Removed product-specific MCP gallery/catalog from `KotoSessionKit` (`KotoMCPKit.swift`)**:
+  - Removed `KotoMCPBuiltInCatalog`, `KotoMCPBuiltInPreset`, `KotoMCPCategory`, `KotoMCPUseCase`, `KotoMCPCatalogFilter`, `KotoMCPDirectorySearch`, `KotoMCPRegistryEntry`, and `KotoMCPRegistryParser` (1,456 → 490 lines); host apps own their own connector curation
+  - Kept pure MCP protocol primitives (`KotoMCPServerConfig`, `KotoMCPTool`, `KotoMCPTool.recommendedWriteTool(from:preferredTools:)`, `KotoMCPArgumentMapper`, `KotoMCPDestinationParser`, `KotoMCPSentReceipt`)
+- **Upgraded `KotoLiveActivityKit` (`KotoLiveActivityKit.swift`, zero-Go)**:
+  - Upgraded `LiveActivityThrottle` & `KotoLiveActivityController` to leading + trailing-edge coalescing (default 1.5s, optional per-call `intervalOverride`) so rapid captions never drop the final spoken sentence
+  - Added `endAllExisting(finalState:)` for startup orphan cleanup and `dismissAfter` support on `end(finalState:dismissAfter:)`
+
 ## v0.5.0
 
 - Added orthogonal, host-configurable MCP directory filtering to `KotoSessionKit` (`apple/Sources/KotoSessionKit/KotoMCPKit.swift`):
