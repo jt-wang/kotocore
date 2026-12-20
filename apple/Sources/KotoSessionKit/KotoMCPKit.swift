@@ -160,77 +160,367 @@ public struct KotoMCPTool: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Curated preset template for mainstream MCP connectors.
+/// Directory category for browsing and filtering remote MCP connectors.
+public enum KotoMCPCategory: String, Codable, CaseIterable, Hashable, Sendable {
+    case all
+    case docs
+    case tasks
+    case collaboration
+    case dev
+}
+
+/// Curated preset template for mainstream remote MCP connectors.
 public struct KotoMCPBuiltInPreset: Hashable, Identifiable, Sendable {
-    public var id: String { kind.rawValue }
+    public var id: String
     public var kind: KotoMCPConnectorKind
     public var displayName: String
     public var endpoint: String
     public var glyph: String
+    public var category: KotoMCPCategory
+    public var websiteDomain: String
+    public var iconURL: String?
+    public var summary: String
+    public var keywords: [String]
     public var defaultHeaderName: String
     public var defaultScope: KotoMCPContentScope
     public var preferredTools: [String]
 
     public init(
+        id: String? = nil,
         kind: KotoMCPConnectorKind,
         displayName: String,
         endpoint: String,
         glyph: String,
+        category: KotoMCPCategory = .docs,
+        websiteDomain: String = "",
+        iconURL: String? = nil,
+        summary: String = "",
+        keywords: [String] = [],
         defaultHeaderName: String = "Authorization",
         defaultScope: KotoMCPContentScope = .summaryAndTranscript,
         preferredTools: [String]
     ) {
+        self.id = id ?? kind.rawValue
         self.kind = kind
         self.displayName = displayName
         self.endpoint = endpoint
         self.glyph = glyph
+        self.category = category
+        self.websiteDomain = websiteDomain
+        self.iconURL = iconURL
+        self.summary = summary
+        self.keywords = keywords
         self.defaultHeaderName = defaultHeaderName
         self.defaultScope = defaultScope
         self.preferredTools = preferredTools
     }
+
+    /// Deterministic favicon URL preferring an explicit icon URL, falling back to
+    /// the preset's verified domain or endpoint host.
+    public var faviconURL: URL? {
+        KotoMCPDirectorySearch.faviconURL(
+            iconURL: iconURL,
+            websiteDomain: websiteDomain,
+            endpoint: endpoint
+        )
+    }
 }
 
-/// Built-in connector catalog backed by live-verified RFC 9728/8414/7591 MCP endpoints.
+/// Built-in connector directory of 21 verified remote MCP endpoints across Docs,
+/// Tasks, Collaboration, and Dev workflows.
 public enum KotoMCPBuiltInCatalog {
     public static let presets: [KotoMCPBuiltInPreset] = [
+        // Docs & Knowledge
         KotoMCPBuiltInPreset(
+            id: "notion",
             kind: .notion,
             displayName: "Notion",
             endpoint: "https://mcp.notion.com/mcp",
             glyph: "N",
+            category: .docs,
+            websiteDomain: "notion.so",
+            summary: "Pages, databases & meeting notes",
+            keywords: ["notes", "wiki", "docs", "database", "笔记", "文档"],
             defaultScope: .summaryAndTranscript,
             preferredTools: ["notion-create-pages", "notion-create-meeting-note"]
         ),
         KotoMCPBuiltInPreset(
+            id: "feishu",
             kind: .feishu,
             displayName: "Feishu",
             endpoint: "https://mcp.feishu.cn/mcp",
             glyph: "飞",
+            category: .docs,
+            websiteDomain: "feishu.cn",
+            summary: "Cloud docs, wiki & meeting minutes",
+            keywords: ["飞书", "云文档", "知识库", "docs", "wiki"],
             defaultHeaderName: "X-Lark-MCP-UAT",
             defaultScope: .summaryAndTranscript,
             preferredTools: ["create-doc", "docx-create", "create_doc"]
         ),
         KotoMCPBuiltInPreset(
+            id: "lark",
             kind: .lark,
             displayName: "Lark",
             endpoint: "https://mcp.larksuite.com/mcp",
             glyph: "L",
+            category: .docs,
+            websiteDomain: "larksuite.com",
+            summary: "Cloud docs & global workspace",
+            keywords: ["larksuite", "飞书国际版", "docs", "wiki"],
             defaultHeaderName: "X-Lark-MCP-UAT",
             defaultScope: .summaryAndTranscript,
             preferredTools: ["create-doc", "docx-create", "create_doc"]
         ),
         KotoMCPBuiltInPreset(
+            id: "confluence",
+            kind: .custom,
+            displayName: "Confluence",
+            endpoint: "https://mcp.atlassian.com/v1/mcp",
+            glyph: "Co",
+            category: .docs,
+            websiteDomain: "atlassian.com",
+            summary: "Team wiki & spaces",
+            keywords: ["atlassian", "wiki", "docs", "知识库", "文档"],
+            defaultScope: .summaryAndTranscript,
+            preferredTools: ["createConfluencePage", "create_page", "create-page"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "box",
+            kind: .custom,
+            displayName: "Box",
+            endpoint: "https://mcp.box.com",
+            glyph: "Bx",
+            category: .docs,
+            websiteDomain: "box.com",
+            summary: "Cloud files & content management",
+            keywords: ["files", "storage", "drive", "网盘", "文件"],
+            defaultScope: .summaryAndTranscript,
+            preferredTools: ["upload_file", "create_file"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "canva",
+            kind: .custom,
+            displayName: "Canva",
+            endpoint: "https://mcp.canva.com/mcp",
+            glyph: "Ca",
+            category: .docs,
+            websiteDomain: "canva.com",
+            summary: "Presentations & visual docs",
+            keywords: ["design", "slides", "deck", "设计", "幻灯片"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_design", "create_document"]
+        ),
+
+        // Tasks & CRM
+        KotoMCPBuiltInPreset(
+            id: "linear",
             kind: .linear,
             displayName: "Linear",
             endpoint: "https://mcp.linear.app/mcp",
             glyph: "Li",
+            category: .tasks,
+            websiteDomain: "linear.app",
+            summary: "Issues, projects & documents",
+            keywords: ["issues", "tasks", "tracker", "工单", "任务"],
             defaultScope: .summaryOnly,
             preferredTools: ["save_document", "save_issue"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "jira",
+            kind: .custom,
+            displayName: "Jira",
+            endpoint: "https://mcp.atlassian.com/v1/mcp",
+            glyph: "Ji",
+            category: .tasks,
+            websiteDomain: "atlassian.com",
+            summary: "Issues, sprints & boards",
+            keywords: ["atlassian", "tickets", "sprint", "工单", "任务"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["createJiraIssue", "create_issue"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "asana",
+            kind: .custom,
+            displayName: "Asana",
+            endpoint: "https://mcp.asana.com/sse",
+            glyph: "As",
+            category: .tasks,
+            websiteDomain: "asana.com",
+            summary: "Tasks, goals & project tracking",
+            keywords: ["tasks", "project", "todo", "待办", "项目"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_task", "asana_create_task"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "hubspot",
+            kind: .custom,
+            displayName: "HubSpot",
+            endpoint: "https://mcp.hubspot.com",
+            glyph: "Hs",
+            category: .tasks,
+            websiteDomain: "hubspot.com",
+            summary: "CRM contacts, deals & call notes",
+            keywords: ["crm", "sales", "deals", "客户", "销售"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_note", "create_engagement"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "intercom",
+            kind: .custom,
+            displayName: "Intercom",
+            endpoint: "https://mcp.intercom.com/mcp",
+            glyph: "Ic",
+            category: .tasks,
+            websiteDomain: "intercom.com",
+            summary: "Customer conversations & tickets",
+            keywords: ["support", "helpdesk", "tickets", "客服"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_note", "reply_conversation"]
+        ),
+
+        // Collaboration & Automation
+        KotoMCPBuiltInPreset(
+            id: "slack",
+            kind: .custom,
+            displayName: "Slack",
+            endpoint: "https://mcp.slack.com/mcp",
+            glyph: "Sl",
+            category: .collaboration,
+            websiteDomain: "slack.com",
+            summary: "Channels, threads & team updates",
+            keywords: ["chat", "messaging", "channels", "消息", "群聊"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["post_message", "slack_post_message", "send_message"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "zapier",
+            kind: .custom,
+            displayName: "Zapier",
+            endpoint: "https://mcp.zapier.com/api/mcp/mcp",
+            glyph: "Za",
+            category: .collaboration,
+            websiteDomain: "zapier.com",
+            summary: "Automate workflows across 7,000+ apps",
+            keywords: ["automation", "workflow", "webhook", "自动化"],
+            defaultScope: .summaryAndTranscript,
+            preferredTools: ["run_action", "trigger_zap"]
+        ),
+
+        // Dev & Product
+        KotoMCPBuiltInPreset(
+            id: "github",
+            kind: .custom,
+            displayName: "GitHub",
+            endpoint: "https://api.githubcopilot.com/mcp/",
+            glyph: "GH",
+            category: .dev,
+            websiteDomain: "github.com",
+            summary: "Repositories, issues & pull requests",
+            keywords: ["git", "code", "pr", "issues", "代码", "仓库"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_issue", "add_issue_comment"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "figma",
+            kind: .custom,
+            displayName: "Figma",
+            endpoint: "https://mcp.figma.com/mcp",
+            glyph: "Fg",
+            category: .dev,
+            websiteDomain: "figma.com",
+            summary: "Design files, specs & comments",
+            keywords: ["design", "ui", "ux", "prototype", "设计稿"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["post_comment", "create_comment"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "sentry",
+            kind: .custom,
+            displayName: "Sentry",
+            endpoint: "https://mcp.sentry.dev/mcp",
+            glyph: "Se",
+            category: .dev,
+            websiteDomain: "sentry.io",
+            summary: "Error monitoring & issue triage",
+            keywords: ["errors", "bugs", "monitoring", "crash", "报错"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["update_issue", "add_comment"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "cloudflare",
+            kind: .custom,
+            displayName: "Cloudflare",
+            endpoint: "https://docs.mcp.cloudflare.com/mcp",
+            glyph: "Cf",
+            category: .dev,
+            websiteDomain: "cloudflare.com",
+            summary: "Workers, docs & edge platform",
+            keywords: ["workers", "cdn", "dns", "edge", "云"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["search_cloudflare_documentation"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "supabase",
+            kind: .custom,
+            displayName: "Supabase",
+            endpoint: "https://mcp.supabase.com/mcp",
+            glyph: "Sb",
+            category: .dev,
+            websiteDomain: "supabase.com",
+            summary: "Postgres database & project ops",
+            keywords: ["postgres", "sql", "database", "数据库"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["execute_sql"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "vercel",
+            kind: .custom,
+            displayName: "Vercel",
+            endpoint: "https://mcp.vercel.com",
+            glyph: "Vc",
+            category: .dev,
+            websiteDomain: "vercel.com",
+            summary: "Deployments, projects & logs",
+            keywords: ["deploy", "frontend", "nextjs", "部署"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["list_deployments"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "posthog",
+            kind: .custom,
+            displayName: "PostHog",
+            endpoint: "https://mcp.posthog.com/mcp",
+            glyph: "Ph",
+            category: .dev,
+            websiteDomain: "posthog.com",
+            summary: "Product analytics & experiments",
+            keywords: ["analytics", "metrics", "flags", "数据", "分析"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_insight"]
+        ),
+        KotoMCPBuiltInPreset(
+            id: "stripe",
+            kind: .custom,
+            displayName: "Stripe",
+            endpoint: "https://mcp.stripe.com",
+            glyph: "St",
+            category: .dev,
+            websiteDomain: "stripe.com",
+            summary: "Payments, invoices & subscriptions",
+            keywords: ["payments", "billing", "invoice", "支付", "账单"],
+            defaultScope: .summaryOnly,
+            preferredTools: ["create_invoice"]
         ),
     ]
 
     public static func preset(for kind: KotoMCPConnectorKind) -> KotoMCPBuiltInPreset? {
-        presets.first { $0.kind == kind }
+        guard kind != .custom else { return nil }
+        return presets.first { $0.kind == kind }
+    }
+
+    public static func preset(id: String) -> KotoMCPBuiltInPreset? {
+        presets.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
     /// Selects the safest default write tool from discovered `tools/list` results.
@@ -279,6 +569,8 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
     public var destination: KotoMCPDestination?
     public var contentScope: KotoMCPContentScope
     public var discoveredTools: [KotoMCPTool]
+    public var websiteDomain: String?
+    public var iconURL: String?
 
     public init(
         id: String,
@@ -293,7 +585,9 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         defaultTool: String = "",
         destination: KotoMCPDestination? = nil,
         contentScope: KotoMCPContentScope = .summaryAndTranscript,
-        discoveredTools: [KotoMCPTool] = []
+        discoveredTools: [KotoMCPTool] = [],
+        websiteDomain: String? = nil,
+        iconURL: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -308,6 +602,33 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         self.destination = destination
         self.contentScope = contentScope
         self.discoveredTools = discoveredTools
+        self.websiteDomain = websiteDomain
+        self.iconURL = iconURL
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, endpoint, authMode, customHeaderName, connected, needsReconnect
+        case accountLabel, defaultTool, destination, contentScope, discoveredTools
+        case websiteDomain, iconURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(KotoMCPConnectorKind.self, forKey: .kind)
+        name = try c.decode(String.self, forKey: .name)
+        endpoint = try c.decode(String.self, forKey: .endpoint)
+        authMode = try c.decodeIfPresent(KotoMCPAuthMode.self, forKey: .authMode) ?? .oauth
+        customHeaderName = try c.decodeIfPresent(String.self, forKey: .customHeaderName) ?? "Authorization"
+        connected = try c.decodeIfPresent(Bool.self, forKey: .connected) ?? false
+        needsReconnect = try c.decodeIfPresent(Bool.self, forKey: .needsReconnect) ?? false
+        accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel) ?? ""
+        defaultTool = try c.decodeIfPresent(String.self, forKey: .defaultTool) ?? ""
+        destination = try c.decodeIfPresent(KotoMCPDestination.self, forKey: .destination)
+        contentScope = try c.decodeIfPresent(KotoMCPContentScope.self, forKey: .contentScope) ?? .summaryAndTranscript
+        discoveredTools = try c.decodeIfPresent([KotoMCPTool].self, forKey: .discoveredTools) ?? []
+        websiteDomain = try c.decodeIfPresent(String.self, forKey: .websiteDomain)
+        iconURL = try c.decodeIfPresent(String.self, forKey: .iconURL)
     }
 
     public static func fromPreset(_ preset: KotoMCPBuiltInPreset) -> KotoMCPServerConfig {
@@ -318,7 +639,20 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
             endpoint: preset.endpoint,
             authMode: .oauth,
             customHeaderName: preset.defaultHeaderName,
-            contentScope: preset.defaultScope
+            contentScope: preset.defaultScope,
+            websiteDomain: preset.websiteDomain.isEmpty ? nil : preset.websiteDomain,
+            iconURL: preset.iconURL
+        )
+    }
+
+    /// Resolved favicon URL preferring explicit `iconURL`, `websiteDomain`, matching built-in preset,
+    /// or registrable domain derived from `endpoint`.
+    public var faviconURL: URL? {
+        let matched = KotoMCPBuiltInCatalog.preset(id: id) ?? KotoMCPBuiltInCatalog.preset(for: kind)
+        return KotoMCPDirectorySearch.faviconURL(
+            iconURL: iconURL ?? matched?.iconURL,
+            websiteDomain: websiteDomain ?? matched?.websiteDomain,
+            endpoint: endpoint
         )
     }
 
@@ -681,5 +1015,235 @@ public struct KotoMCPSentReceipt: Codable, Hashable, Identifiable, Sendable {
               let swiftRange = Range(match.range, in: text)
         else { return nil }
         return String(text[swiftRange]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:}"))
+    }
+}
+
+/// Remote MCP server discovered from the Official MCP Registry
+/// (`https://registry.modelcontextprotocol.io/v0.1/servers`).
+public struct KotoMCPRegistryEntry: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var title: String
+    public var description: String
+    public var endpoint: String
+    public var transportType: String
+    public var websiteDomain: String?
+    public var iconURL: String?
+
+    public init(
+        id: String,
+        name: String,
+        title: String,
+        description: String,
+        endpoint: String,
+        transportType: String,
+        websiteDomain: String? = nil,
+        iconURL: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.title = title
+        self.description = description
+        self.endpoint = endpoint
+        self.transportType = transportType
+        self.websiteDomain = websiteDomain
+        self.iconURL = iconURL
+    }
+
+    public var displayName: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let tail = name.split(separator: "/").last {
+            return String(tail)
+        }
+        return name
+    }
+
+    public var glyph: String {
+        let letters = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !letters.isEmpty else { return "M" }
+        return String(letters.prefix(2))
+    }
+
+    public var faviconURL: URL? {
+        KotoMCPDirectorySearch.faviconURL(
+            iconURL: iconURL,
+            websiteDomain: websiteDomain,
+            endpoint: endpoint
+        )
+    }
+
+    public func toServerConfig() -> KotoMCPServerConfig {
+        let slug = name
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let cfgID = slug.isEmpty ? "registry-\(UUID().uuidString.prefix(8))" : "reg-\(slug)"
+        return KotoMCPServerConfig(
+            id: cfgID,
+            kind: .custom,
+            name: displayName,
+            endpoint: endpoint,
+            authMode: .oauth,
+            contentScope: .summaryAndTranscript,
+            websiteDomain: websiteDomain,
+            iconURL: iconURL
+        )
+    }
+}
+
+/// Pure-Swift parser for the Official MCP Registry v0.1 JSON API, filtering strictly
+/// for remote Streamable-HTTP / SSE HTTPS endpoints usable on mobile & desktop clients.
+public enum KotoMCPRegistryParser {
+    public static let defaultBaseURL = "https://registry.modelcontextprotocol.io/v0.1/servers"
+
+    public static func searchURL(query: String, limit: Int = 15) -> URL? {
+        var comps = URLComponents(string: defaultBaseURL)
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: "\(max(1, min(limit, 50)))")]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "search", value: trimmed))
+        }
+        comps?.queryItems = items
+        return comps?.url
+    }
+
+    private struct Envelope: Decodable {
+        struct Wrapper: Decodable {
+            struct Icon: Decodable { var src: String? }
+            struct Remote: Decodable { var type: String?; var url: String? }
+            struct Server: Decodable {
+                var name: String?
+                var title: String?
+                var description: String?
+                var websiteUrl: String?
+                var icons: [Icon]?
+                var remotes: [Remote]?
+            }
+            var server: Server?
+        }
+        var servers: [Wrapper]?
+    }
+
+    public static func parse(data: Data) throws -> [KotoMCPRegistryEntry] {
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        var results: [KotoMCPRegistryEntry] = []
+        var seenEndpoints: Set<String> = []
+
+        for wrapper in envelope.servers ?? [] {
+            guard let server = wrapper.server,
+                  let rawName = server.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawName.isEmpty,
+                  let remotes = server.remotes, !remotes.isEmpty else {
+                continue
+            }
+            // Prefer streamable-http over sse, and require an explicit https:// URL without template placeholders.
+            let sortedRemotes = remotes.sorted { lhs, rhs in
+                remoteRank(lhs.type) < remoteRank(rhs.type)
+            }
+            guard let chosen = sortedRemotes.first(where: { remote in
+                guard let u = remote.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      u.lowercased().hasPrefix("https://"),
+                      !u.contains("{"), !u.contains("}"),
+                      URL(string: u)?.host != nil else { return false }
+                let t = (remote.type ?? "").lowercased()
+                return t == "streamable-http" || t == "sse" || t.isEmpty
+            }), let endpoint = chosen.url?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                continue
+            }
+
+            let normalizedEP = endpoint.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard seenEndpoints.insert(normalizedEP).inserted else { continue }
+
+            let iconURL = server.icons?
+                .compactMap { $0.src?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { $0.lowercased().hasPrefix("https://") }
+            let websiteDomain = KotoMCPDirectorySearch.extractDomain(from: server.websiteUrl)
+                ?? KotoMCPDirectorySearch.extractDomain(from: endpoint)
+
+            results.append(
+                KotoMCPRegistryEntry(
+                    id: "\(rawName)|\(normalizedEP)",
+                    name: rawName,
+                    title: server.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    description: server.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    endpoint: endpoint,
+                    transportType: chosen.type ?? "streamable-http",
+                    websiteDomain: websiteDomain,
+                    iconURL: iconURL
+                )
+            )
+        }
+        return results
+    }
+
+    private static func remoteRank(_ type: String?) -> Int {
+        switch (type ?? "").lowercased() {
+        case "streamable-http": return 0
+        case "sse": return 1
+        default: return 2
+        }
+    }
+}
+
+/// Pure-Swift directory filtering, URL detection, and favicon URL resolution.
+public enum KotoMCPDirectorySearch {
+    public static func filter(
+        presets: [KotoMCPBuiltInPreset] = KotoMCPBuiltInCatalog.presets,
+        query: String,
+        category: KotoMCPCategory = .all
+    ) -> [KotoMCPBuiltInPreset] {
+        let byCategory = category == .all ? presets : presets.filter { $0.category == category }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return byCategory }
+        return byCategory.filter { preset in
+            preset.displayName.lowercased().contains(q)
+                || preset.id.lowercased().contains(q)
+                || preset.summary.lowercased().contains(q)
+                || preset.endpoint.lowercased().contains(q)
+                || preset.websiteDomain.lowercased().contains(q)
+                || preset.keywords.contains(where: { $0.lowercased().contains(q) })
+        }
+    }
+
+    public static func isRemoteURL(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://"),
+              let url = URL(string: trimmed),
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    public static func extractDomain(from rawURL: String?) -> String? {
+        guard let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let candidate = raw.contains("://") ? raw : "https://\(raw)"
+        guard let host = URL(string: candidate)?.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        let stripped = host
+            .replacingOccurrences(of: #"^(www|mcp|api|docs)\."#, with: "", options: .regularExpression)
+        return stripped.isEmpty ? host : stripped
+    }
+
+    public static func faviconURL(
+        iconURL: String?,
+        websiteDomain: String?,
+        endpoint: String?
+    ) -> URL? {
+        if let rawIcon = iconURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           rawIcon.lowercased().hasPrefix("https://"),
+           let url = URL(string: rawIcon) {
+            return url
+        }
+        let domain = extractDomain(from: websiteDomain) ?? extractDomain(from: endpoint)
+        guard let domain, !domain.isEmpty,
+              let encoded = domain.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return nil
+        }
+        return URL(string: "https://www.google.com/s2/favicons?domain=\(encoded)&sz=64")
     }
 }

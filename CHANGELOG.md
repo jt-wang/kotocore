@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.0
+
+- Expanded `KotoSessionKit` MCP connector directory (`apple/Sources/KotoSessionKit/KotoMCPKit.swift`):
+  - Added `KotoMCPCategory` (`all`, `docs`, `tasks`, `collaboration`, `dev`), `websiteDomain`, `iconURL`, `summary`, `keywords`, and `faviconURL` metadata on `KotoMCPBuiltInPreset` and `KotoMCPServerConfig` (100% backward-compatible Codable decoding)
+  - Expanded `KotoMCPBuiltInCatalog.presets` to 21 verified remote MCP connectors across Docs, Tasks, Collaboration, and Dev workflows (Notion, Feishu, Lark, Confluence, Box, Canva, Linear, Jira, Asana, HubSpot, Intercom, Slack, Zapier, GitHub, Figma, Sentry, Cloudflare, Supabase, Vercel, PostHog, Stripe)
+  - Added `KotoMCPRegistryEntry` and `KotoMCPRegistryParser` for searching and parsing live remote Streamable-HTTP / SSE servers (with icons and website domains) from the Official MCP Registry (`registry.modelcontextprotocol.io/v0.1/servers`)
+  - Added `KotoMCPDirectorySearch` (`filter`, `isRemoteURL`, `extractDomain`, `faviconURL`)
+
 ## v0.3.0
 
 - Added universal remote MCP OAuth 2.1 + Streamable-HTTP/SSE primitives to Go `pkg/kotocore` (`mcp_client.go`, `mcp_oauth.go`):
