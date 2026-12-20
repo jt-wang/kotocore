@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0
+
+- Added pure-Swift, zero-Go, zero-UI meeting timeline & speaker primitives to `KotoSessionKit` (`apple/Sources/KotoSessionKit/KotoMeetingTimeline.swift`), wire-aligned with `kotocore/1`:
+  - `KotoSpeakerNormalizer` (1:1 parity with Go `kotocore.NormalizeSpeakerID`) unifying cross-provider diarization labels (`S01`, `SPEAKER_00`, `speaker_2`, `1`, `A`, `me`) into canonical `s1`/`s2`/`me`
+  - `KotoSpeakerSegment` (`kotocore/1` `Segment` Codable), `KotoSpeakerRoster` (`suggest` vs human-confirmed `bind` invariant mirroring `pkg/kotocore/speaker.go`), and `KotoTimelineFormat`
+  - `KotoAdaptiveTimeline` & `KotoAdaptiveTimelinePolicy`: single-entry adaptive meeting rules (hide speaker badges on solo dictation, reveal on ≥2 speakers, disable high-frequency live pre-polish past 60s or ≥2 speakers, auto-summarize past 120s or ≥2 speakers, adjacent turn coalescing, and plain-text transcript export)
+  - `KotoMeetingSummary` structured summary + action items + diarized timeline artifact with Markdown export
+- Exported Go `kotocore.NormalizeSpeakerID` in `pkg/kotocore/speaker.go` with cross-language parity tests
+
 ## v0.1.0
 
 - Initial public release of KotoCore (`kotocore/1`) — the Human ↔ Voice App ↔ AI interaction protocol:

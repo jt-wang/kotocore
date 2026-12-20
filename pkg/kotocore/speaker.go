@@ -2,8 +2,59 @@ package kotocore
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
+
+// NormalizeSpeakerID canonicalizes cross-provider diarization labels ("S01",
+// "SPEAKER_00", "speaker_2", "1", "A", "me") into "s1", "s2", ... or "me",
+// matching Apple's KotoSessionKit.KotoSpeakerNormalizer 1:1.
+func NormalizeSpeakerID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "me" {
+		return "me"
+	}
+	if strings.HasPrefix(trimmed, "SPEAKER_") {
+		if n, err := strconv.Atoi(trimmed[len("SPEAKER_"):]); err == nil && n >= 0 {
+			return fmt.Sprintf("s%d", n+1)
+		}
+	}
+	for _, prefix := range []string{"speaker_", "speaker-", "speaker "} {
+		if strings.HasPrefix(lower, prefix) {
+			if n, err := strconv.Atoi(lower[len(prefix):]); err == nil && n >= 0 {
+				if n == 0 {
+					n = 1
+				}
+				return fmt.Sprintf("s%d", n)
+			}
+		}
+	}
+	if strings.HasPrefix(lower, "s") && len(lower) > 1 {
+		if n, err := strconv.Atoi(lower[1:]); err == nil && n >= 0 {
+			if n == 0 {
+				n = 1
+			}
+			return fmt.Sprintf("s%d", n)
+		}
+	}
+	if n, err := strconv.Atoi(lower); err == nil && n >= 0 {
+		if n == 0 {
+			n = 1
+		}
+		return fmt.Sprintf("s%d", n)
+	}
+	if len(trimmed) == 1 {
+		u := strings.ToUpper(trimmed)[0]
+		if u >= 'A' && u <= 'Z' {
+			return fmt.Sprintf("s%d", int(u-'A'+1))
+		}
+	}
+	return lower
+}
 
 type SpeakerSuggestReq struct {
 	SessionID     string       `json:"session_id"`
