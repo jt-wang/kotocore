@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.0
+
+- Added orthogonal, host-configurable MCP directory filtering to `KotoSessionKit` (`apple/Sources/KotoSessionKit/KotoMCPKit.swift`):
+  - Added `KotoMCPUseCase` semantic workflow tags (`notesAndDocs`, `tasksAndIssues`, `teamMessaging`, `automation`, `crmAndSupport`, `developerTools`, `businessAndPayments`) across all 21 built-in presets
+  - Added `KotoMCPCatalogFilter` (`allowedUseCases`, `allowedIDs`, `excludedIDs`, `allowRegistrySearch`, `allowCustomURL`, domain/keyword guards, and automatic suppression of excluded preset endpoints in Registry results)
+  - Added `KotoMCPDirectorySearch.filter(presets:filter:query:category:)`, `availableCategories(in:filter:)`, `filter(registryEntries:filter:existingEndpoints:)`, and filter-aware `KotoMCPRegistryParser` overloads
+  - Added preset-ID-aware `KotoMCPBuiltInCatalog.recommendedWriteTool(forPresetID:kind:tools:hasDestination:)` so curated directory presets using `kind == .custom` honor their `preferredTools`
+
 ## v0.4.0
 
 - Expanded `KotoSessionKit` MCP connector directory (`apple/Sources/KotoSessionKit/KotoMCPKit.swift`):

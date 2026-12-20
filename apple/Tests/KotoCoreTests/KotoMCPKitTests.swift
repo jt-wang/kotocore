@@ -150,4 +150,60 @@ final class KotoMCPKitTests: XCTestCase {
         XCTAssertEqual(decoded.title, "Old Meeting")
         XCTAssertTrue(decoded.sentReceipts.isEmpty)
     }
+
+    func testCatalogFilterScopesDirectoryCategoriesAndRegistryAndPreferredToolsForCustomPresets() throws {
+        let notesAndTasks = KotoMCPCatalogFilter(
+            allowedUseCases: [.notesAndDocs, .tasksAndIssues],
+            excludedIDs: ["canva", "box"],
+            allowRegistrySearch: false,
+            allowCustomURL: true
+        )
+        let scoped = KotoMCPDirectorySearch.filter(filter: notesAndTasks)
+        let ids = Set(scoped.map(\.id))
+        XCTAssertEqual(ids, ["notion", "feishu", "lark", "confluence", "linear", "jira", "asana"])
+        XCTAssertFalse(ids.contains("stripe"))
+        XCTAssertFalse(ids.contains("supabase"))
+        XCTAssertFalse(ids.contains("github"))
+        XCTAssertFalse(ids.contains("slack"))
+
+        XCTAssertEqual(KotoMCPDirectorySearch.availableCategories(filter: notesAndTasks), [.all, .docs, .tasks])
+        XCTAssertNil(KotoMCPRegistryParser.searchURL(query: "stripe", filter: notesAndTasks))
+        XCTAssertTrue(notesAndTasks.allowsCustomEndpoint("https://mcp.internal.example.com/mcp"))
+
+        let filteredWithRegistry = KotoMCPCatalogFilter(
+            allowedUseCases: [.notesAndDocs],
+            allowRegistrySearch: true
+        )
+        let stripeEntry = KotoMCPRegistryEntry(
+            id: "stripe",
+            name: "com.stripe/mcp",
+            title: "Stripe",
+            description: "Payments",
+            endpoint: "https://mcp.stripe.com",
+            transportType: "streamable-http",
+            websiteDomain: "stripe.com"
+        )
+        let notesEntry = KotoMCPRegistryEntry(
+            id: "notes",
+            name: "com.acme/notes",
+            title: "Acme Notes",
+            description: "Notes",
+            endpoint: "https://mcp.acme.example.com/mcp",
+            transportType: "streamable-http",
+            websiteDomain: "acme.example.com"
+        )
+        let regFiltered = KotoMCPDirectorySearch.filter(
+            registryEntries: [stripeEntry, notesEntry],
+            filter: filteredWithRegistry
+        )
+        XCTAssertEqual(regFiltered.map(\.id), ["notes"])
+
+        let jiraTools = [
+            KotoMCPTool(name: "list_projects", readOnlyHint: true),
+            KotoMCPTool(name: "add_comment", readOnlyHint: false),
+            KotoMCPTool(name: "createJiraIssue", readOnlyHint: false),
+        ]
+        let picked = KotoMCPBuiltInCatalog.recommendedWriteTool(forPresetID: "jira", kind: .custom, tools: jiraTools)
+        XCTAssertEqual(picked?.name, "createJiraIssue")
+    }
 }

@@ -160,13 +160,107 @@ public struct KotoMCPTool: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Directory category for browsing and filtering remote MCP connectors.
+/// Directory category for browsing remote MCP connectors.
 public enum KotoMCPCategory: String, Codable, CaseIterable, Hashable, Sendable {
     case all
     case docs
     case tasks
     case collaboration
     case dev
+}
+
+/// Semantic workflow/intent tags enabling host apps to declaratively filter the
+/// built-in directory without coupling KotoCore to any specific host application.
+public enum KotoMCPUseCase: String, Codable, CaseIterable, Hashable, Sendable {
+    case notesAndDocs = "notes_and_docs"
+    case tasksAndIssues = "tasks_and_issues"
+    case teamMessaging = "team_messaging"
+    case automation
+    case crmAndSupport = "crm_and_support"
+    case developerTools = "developer_tools"
+    case businessAndPayments = "business_and_payments"
+}
+
+/// Declarative host policy controlling which built-in presets, Official MCP Registry
+/// entries, and custom remote MCP endpoints are exposed by a client app.
+public struct KotoMCPCatalogFilter: Codable, Hashable, Sendable {
+    public var allowedUseCases: Set<KotoMCPUseCase>?
+    public var allowedIDs: Set<String>?
+    public var excludedIDs: Set<String>
+    public var allowRegistrySearch: Bool
+    public var allowCustomURL: Bool
+    public var suppressExcludedPresetEndpointsInRegistry: Bool
+    public var allowedDomains: Set<String>?
+    public var excludedDomains: Set<String>
+    public var excludedRegistryKeywords: [String]
+
+    public init(
+        allowedUseCases: Set<KotoMCPUseCase>? = nil,
+        allowedIDs: Set<String>? = nil,
+        excludedIDs: Set<String> = [],
+        allowRegistrySearch: Bool = true,
+        allowCustomURL: Bool = true,
+        suppressExcludedPresetEndpointsInRegistry: Bool = true,
+        allowedDomains: Set<String>? = nil,
+        excludedDomains: Set<String> = [],
+        excludedRegistryKeywords: [String] = []
+    ) {
+        self.allowedUseCases = allowedUseCases
+        self.allowedIDs = allowedIDs
+        self.excludedIDs = excludedIDs
+        self.allowRegistrySearch = allowRegistrySearch
+        self.allowCustomURL = allowCustomURL
+        self.suppressExcludedPresetEndpointsInRegistry = suppressExcludedPresetEndpointsInRegistry
+        self.allowedDomains = allowedDomains
+        self.excludedDomains = excludedDomains
+        self.excludedRegistryKeywords = excludedRegistryKeywords
+    }
+
+    /// Unrestricted default matching v0.4.0 behavior.
+    public static let unrestricted = KotoMCPCatalogFilter()
+
+    /// Generic preset for note-taking & task-capture apps (docs + tasks only).
+    public static let knowledgeAndTasks = KotoMCPCatalogFilter(
+        allowedUseCases: [.notesAndDocs, .tasksAndIssues]
+    )
+
+    /// Generic preset for developer-focused clients.
+    public static let developer = KotoMCPCatalogFilter(
+        allowedUseCases: [.developerTools, .tasksAndIssues, .notesAndDocs, .automation]
+    )
+
+    public func matches(_ preset: KotoMCPBuiltInPreset) -> Bool {
+        let lowerID = preset.id.lowercased()
+        if excludedIDs.contains(where: { $0.lowercased() == lowerID }) {
+            return false
+        }
+        if let allowedIDs, !allowedIDs.contains(where: { $0.lowercased() == lowerID }) {
+            return false
+        }
+        if let allowedUseCases, preset.useCases.isDisjoint(with: allowedUseCases) {
+            return false
+        }
+        return true
+    }
+
+    public func allowsCustomEndpoint(_ rawURL: String) -> Bool {
+        guard allowCustomURL, KotoMCPDirectorySearch.isRemoteURL(rawURL) else {
+            return false
+        }
+        return allowsDomain(KotoMCPDirectorySearch.extractDomain(from: rawURL))
+    }
+
+    internal func allowsDomain(_ domain: String?) -> Bool {
+        let normalized = domain?.lowercased()
+        if let normalized, excludedDomains.contains(where: { $0.lowercased() == normalized }) {
+            return false
+        }
+        if let allowedDomains {
+            guard let normalized else { return false }
+            return allowedDomains.contains(where: { $0.lowercased() == normalized })
+        }
+        return true
+    }
 }
 
 /// Curated preset template for mainstream remote MCP connectors.
@@ -184,6 +278,7 @@ public struct KotoMCPBuiltInPreset: Hashable, Identifiable, Sendable {
     public var defaultHeaderName: String
     public var defaultScope: KotoMCPContentScope
     public var preferredTools: [String]
+    public var useCases: Set<KotoMCPUseCase>
 
     public init(
         id: String? = nil,
@@ -198,7 +293,8 @@ public struct KotoMCPBuiltInPreset: Hashable, Identifiable, Sendable {
         keywords: [String] = [],
         defaultHeaderName: String = "Authorization",
         defaultScope: KotoMCPContentScope = .summaryAndTranscript,
-        preferredTools: [String]
+        preferredTools: [String],
+        useCases: Set<KotoMCPUseCase>? = nil
     ) {
         self.id = id ?? kind.rawValue
         self.kind = kind
@@ -213,6 +309,17 @@ public struct KotoMCPBuiltInPreset: Hashable, Identifiable, Sendable {
         self.defaultHeaderName = defaultHeaderName
         self.defaultScope = defaultScope
         self.preferredTools = preferredTools
+        self.useCases = useCases ?? Self.defaultUseCases(for: category)
+    }
+
+    private static func defaultUseCases(for category: KotoMCPCategory) -> Set<KotoMCPUseCase> {
+        switch category {
+        case .all: return []
+        case .docs: return [.notesAndDocs]
+        case .tasks: return [.tasksAndIssues]
+        case .collaboration: return [.teamMessaging]
+        case .dev: return [.developerTools]
+        }
     }
 
     /// Deterministic favicon URL preferring an explicit icon URL, falling back to
@@ -256,7 +363,8 @@ public enum KotoMCPBuiltInCatalog {
             keywords: ["飞书", "云文档", "知识库", "docs", "wiki"],
             defaultHeaderName: "X-Lark-MCP-UAT",
             defaultScope: .summaryAndTranscript,
-            preferredTools: ["create-doc", "docx-create", "create_doc"]
+            preferredTools: ["create-doc", "docx-create", "create_doc"],
+            useCases: [.notesAndDocs, .teamMessaging]
         ),
         KotoMCPBuiltInPreset(
             id: "lark",
@@ -270,7 +378,8 @@ public enum KotoMCPBuiltInCatalog {
             keywords: ["larksuite", "飞书国际版", "docs", "wiki"],
             defaultHeaderName: "X-Lark-MCP-UAT",
             defaultScope: .summaryAndTranscript,
-            preferredTools: ["create-doc", "docx-create", "create_doc"]
+            preferredTools: ["create-doc", "docx-create", "create_doc"],
+            useCases: [.notesAndDocs, .teamMessaging]
         ),
         KotoMCPBuiltInPreset(
             id: "confluence",
@@ -363,7 +472,8 @@ public enum KotoMCPBuiltInCatalog {
             summary: "CRM contacts, deals & call notes",
             keywords: ["crm", "sales", "deals", "客户", "销售"],
             defaultScope: .summaryOnly,
-            preferredTools: ["create_note", "create_engagement"]
+            preferredTools: ["create_note", "create_engagement"],
+            useCases: [.crmAndSupport]
         ),
         KotoMCPBuiltInPreset(
             id: "intercom",
@@ -376,7 +486,8 @@ public enum KotoMCPBuiltInCatalog {
             summary: "Customer conversations & tickets",
             keywords: ["support", "helpdesk", "tickets", "客服"],
             defaultScope: .summaryOnly,
-            preferredTools: ["create_note", "reply_conversation"]
+            preferredTools: ["create_note", "reply_conversation"],
+            useCases: [.crmAndSupport, .teamMessaging]
         ),
 
         // Collaboration & Automation
@@ -391,7 +502,8 @@ public enum KotoMCPBuiltInCatalog {
             summary: "Channels, threads & team updates",
             keywords: ["chat", "messaging", "channels", "消息", "群聊"],
             defaultScope: .summaryOnly,
-            preferredTools: ["post_message", "slack_post_message", "send_message"]
+            preferredTools: ["post_message", "slack_post_message", "send_message"],
+            useCases: [.teamMessaging]
         ),
         KotoMCPBuiltInPreset(
             id: "zapier",
@@ -404,7 +516,8 @@ public enum KotoMCPBuiltInCatalog {
             summary: "Automate workflows across 7,000+ apps",
             keywords: ["automation", "workflow", "webhook", "自动化"],
             defaultScope: .summaryAndTranscript,
-            preferredTools: ["run_action", "trigger_zap"]
+            preferredTools: ["run_action", "trigger_zap"],
+            useCases: [.automation]
         ),
 
         // Dev & Product
@@ -510,7 +623,8 @@ public enum KotoMCPBuiltInCatalog {
             summary: "Payments, invoices & subscriptions",
             keywords: ["payments", "billing", "invoice", "支付", "账单"],
             defaultScope: .summaryOnly,
-            preferredTools: ["create_invoice"]
+            preferredTools: ["create_invoice"],
+            useCases: [.businessAndPayments]
         ),
     ]
 
@@ -523,9 +637,28 @@ public enum KotoMCPBuiltInCatalog {
         presets.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
+    public static func presets(matching filter: KotoMCPCatalogFilter) -> [KotoMCPBuiltInPreset] {
+        presets.filter { filter.matches($0) }
+    }
+
+    public static func presets(useCases: Set<KotoMCPUseCase>) -> [KotoMCPBuiltInPreset] {
+        presets.filter { !$0.useCases.isDisjoint(with: useCases) }
+    }
+
     /// Selects the safest default write tool from discovered `tools/list` results.
     public static func recommendedWriteTool(
         for kind: KotoMCPConnectorKind,
+        tools: [KotoMCPTool],
+        hasDestination: Bool = false
+    ) -> KotoMCPTool? {
+        recommendedWriteTool(forPresetID: nil, kind: kind, tools: tools, hasDestination: hasDestination)
+    }
+
+    /// Preset-ID-aware overload so curated directory presets using `kind == .custom`
+    /// (e.g. Confluence, Jira, Asana) also honor their `preferredTools`.
+    public static func recommendedWriteTool(
+        forPresetID presetID: String?,
+        kind: KotoMCPConnectorKind,
         tools: [KotoMCPTool],
         hasDestination: Bool = false
     ) -> KotoMCPTool? {
@@ -535,8 +668,9 @@ public enum KotoMCPBuiltInCatalog {
         {
             return issue
         }
-        if let preset = preset(for: kind) {
-            for preferred in preset.preferredTools {
+        let resolvedPreset = presetID.flatMap { preset(id: $0) } ?? preset(for: kind)
+        if let resolvedPreset {
+            for preferred in resolvedPreset.preferredTools {
                 if let match = tools.first(where: { $0.name.lowercased() == preferred.lowercased() }) {
                     return match
                 }
@@ -663,7 +797,8 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
             return match
         }
         return KotoMCPBuiltInCatalog.recommendedWriteTool(
-            for: kind,
+            forPresetID: id,
+            kind: kind,
             tools: discoveredTools,
             hasDestination: destination != nil
         )
@@ -1108,6 +1243,17 @@ public enum KotoMCPRegistryParser {
         return comps?.url
     }
 
+    public static func searchURL(query: String, limit: Int = 15, filter: KotoMCPCatalogFilter) -> URL? {
+        guard filter.allowRegistrySearch else { return nil }
+        return searchURL(query: query, limit: limit)
+    }
+
+    public static func parse(data: Data, filter: KotoMCPCatalogFilter) throws -> [KotoMCPRegistryEntry] {
+        guard filter.allowRegistrySearch else { return [] }
+        let entries = try parse(data: data)
+        return KotoMCPDirectorySearch.filter(registryEntries: entries, filter: filter)
+    }
+
     private struct Envelope: Decodable {
         struct Wrapper: Decodable {
             struct Icon: Decodable { var src: String? }
@@ -1245,5 +1391,66 @@ public enum KotoMCPDirectorySearch {
             return nil
         }
         return URL(string: "https://www.google.com/s2/favicons?domain=\(encoded)&sz=64")
+    }
+
+    public static func filter(
+        presets: [KotoMCPBuiltInPreset] = KotoMCPBuiltInCatalog.presets,
+        filter: KotoMCPCatalogFilter,
+        query: String = "",
+        category: KotoMCPCategory = .all
+    ) -> [KotoMCPBuiltInPreset] {
+        let allowed = presets.filter { filter.matches($0) }
+        return Self.filter(presets: allowed, query: query, category: category)
+    }
+
+    public static func availableCategories(
+        in presets: [KotoMCPBuiltInPreset] = KotoMCPBuiltInCatalog.presets,
+        filter: KotoMCPCatalogFilter = .unrestricted
+    ) -> [KotoMCPCategory] {
+        let present = Set(presets.filter { filter.matches($0) }.map(\.category))
+        let ordered = KotoMCPCategory.allCases.filter { $0 != .all && present.contains($0) }
+        return ordered.count > 1 ? [.all] + ordered : ordered
+    }
+
+    public static func filter(
+        registryEntries: [KotoMCPRegistryEntry],
+        filter: KotoMCPCatalogFilter,
+        existingEndpoints: Set<String> = [],
+        catalogPresets: [KotoMCPBuiltInPreset] = KotoMCPBuiltInCatalog.presets,
+        where extraPredicate: ((KotoMCPRegistryEntry) -> Bool)? = nil
+    ) -> [KotoMCPRegistryEntry] {
+        guard filter.allowRegistrySearch else { return [] }
+        let normalizedExisting = Set(existingEndpoints.map(normalizeEndpoint))
+        let suppressedPresetEndpoints: Set<String> = filter.suppressExcludedPresetEndpointsInRegistry
+            ? Set(catalogPresets.filter { !filter.matches($0) }.map { normalizeEndpoint($0.endpoint) })
+            : []
+        let loweredExcludedKeywords = filter.excludedRegistryKeywords
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+
+        return registryEntries.filter { entry in
+            let ep = normalizeEndpoint(entry.endpoint)
+            if normalizedExisting.contains(ep) || suppressedPresetEndpoints.contains(ep) {
+                return false
+            }
+            let domain = extractDomain(from: entry.websiteDomain) ?? extractDomain(from: entry.endpoint)
+            guard filter.allowsDomain(domain) else { return false }
+            if !loweredExcludedKeywords.isEmpty {
+                let haystack = "\(entry.name) \(entry.title) \(entry.description) \(entry.endpoint)".lowercased()
+                if loweredExcludedKeywords.contains(where: { haystack.contains($0) }) {
+                    return false
+                }
+            }
+            if let extraPredicate, !extraPredicate(entry) {
+                return false
+            }
+            return true
+        }
+    }
+
+    public static func normalizeEndpoint(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 }
