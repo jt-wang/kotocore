@@ -104,4 +104,34 @@ final class KotoMCPKitTests: XCTestCase {
         XCTAssertEqual(decoded.title, "Old Meeting")
         XCTAssertTrue(decoded.sentReceipts.isEmpty)
     }
+
+    func testBuildArgumentsJSONAndInvalidArgumentsGuard() throws {
+        let payload = KotoMCPPayload(
+            title: "Quick Note",
+            summary: "",
+            todos: [],
+            transcript: "Ship the defensive JSON check.",
+            scope: .transcriptOnly
+        )
+        let tool = KotoMCPTool(name: "notion-create-pages", title: nil, description: "Create pages")
+        let json = try KotoMCPArgumentMapper.buildArgumentsJSON(
+            kind: .notion,
+            tool: tool,
+            payload: payload,
+            destination: nil
+        )
+        XCTAssertTrue(json.contains("Quick Note"))
+        XCTAssertTrue(json.contains("Ship the defensive JSON check."))
+
+        XCTAssertThrowsError(try KotoMCPArgumentMapper.encodeArgumentsJSON(["when": Date()])) { error in
+            guard case KotoMCPMappingError.invalidArguments = error else {
+                return XCTFail("Expected KotoMCPMappingError.invalidArguments, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try KotoMCPArgumentMapper.encodeArgumentsJSON(["score": Double.nan])) { error in
+            guard case KotoMCPMappingError.invalidArguments = error else {
+                return XCTFail("Expected KotoMCPMappingError.invalidArguments, got \(error)")
+            }
+        }
+    }
 }

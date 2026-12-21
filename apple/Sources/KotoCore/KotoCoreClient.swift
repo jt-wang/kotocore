@@ -8,6 +8,7 @@ public enum KotoCoreError: Error, LocalizedError, Equatable {
     case libraryNotFound(String)
     case missingSymbol(String)
     case protocolError(code: String, message: String)
+    case invalidRequest(String)
     case invalidEnvelope
 
     public var errorDescription: String? {
@@ -15,6 +16,7 @@ public enum KotoCoreError: Error, LocalizedError, Equatable {
         case .libraryNotFound(let p): return "KotoCore native library not found: \(p)"
         case .missingSymbol(let s): return "KotoCore symbol missing: \(s)"
         case .protocolError(let c, let m): return "KotoCore(\(c)): \(m)"
+        case .invalidRequest(let detail): return "KotoCore invalid JSON request: \(detail)"
         case .invalidEnvelope: return "KotoCore returned invalid JSON envelope"
         }
     }
@@ -71,10 +73,23 @@ public final class KotoCoreClient: @unchecked Sendable {
         return String(cString: ptr)
     }
 
+    /// Safely encodes a JSON-serializable dictionary into a UTF-8 JSON string.
+    /// Guards against Objective-C `NSInvalidArgumentException` when callers pass non-JSON types
+    /// (such as `Date`, `URL`, or `NaN`/`Infinity`).
+    public static func encodeRequestJSON(_ request: [String: Any]) throws -> String {
+        guard JSONSerialization.isValidJSONObject(request) else {
+            throw KotoCoreError.invalidRequest("Request contains non-JSON-serializable values.")
+        }
+        let reqData = try JSONSerialization.data(withJSONObject: request, options: [])
+        guard let reqStr = String(data: reqData, encoding: .utf8) else {
+            throw KotoCoreError.invalidRequest("Encoded request is not valid UTF-8.")
+        }
+        return reqStr
+    }
+
     /// Invokes a versioned `kotocore/1` protocol method with JSON-serializable arguments.
     public func invoke(_ method: String, request: [String: Any] = [:]) throws -> [String: Any] {
-        let reqData = try JSONSerialization.data(withJSONObject: request, options: [])
-        let reqStr = String(data: reqData, encoding: .utf8) ?? "{}"
+        let reqStr = try Self.encodeRequestJSON(request)
         let rawOut: String = method.withCString { mPtr in
             reqStr.withCString { rPtr in
                 guard let outPtr = invokeFn(mPtr, rPtr) else { return "" }

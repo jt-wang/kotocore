@@ -358,10 +358,13 @@ public struct KotoMCPPayload: Hashable, Sendable {
 
 public enum KotoMCPMappingError: Error, LocalizedError, Equatable {
     case missingDestination(String)
+    case invalidArguments(String)
 
     public var errorDescription: String? {
         switch self {
         case let .missingDestination(detail):
+            return detail
+        case let .invalidArguments(detail):
             return detail
         }
     }
@@ -369,6 +372,30 @@ public enum KotoMCPMappingError: Error, LocalizedError, Equatable {
 
 /// JSON-Schema-driven + well-known-tool argument builder for MCP `tools/call`.
 public enum KotoMCPArgumentMapper {
+    /// Safely encodes an MCP tool arguments dictionary into a UTF-8 JSON string without
+    /// risking an uncatchable Objective-C `NSInvalidArgumentException`.
+    public static func encodeArgumentsJSON(_ args: [String: Any]) throws -> String {
+        guard JSONSerialization.isValidJSONObject(args) else {
+            throw KotoMCPMappingError.invalidArguments("MCP tool arguments contain non-JSON-serializable values.")
+        }
+        let data = try JSONSerialization.data(withJSONObject: args, options: [])
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw KotoMCPMappingError.invalidArguments("Encoded MCP tool arguments are not valid UTF-8.")
+        }
+        return json
+    }
+
+    /// Builds MCP `tools/call` arguments and safely serializes them directly to a JSON string.
+    public static func buildArgumentsJSON(
+        kind: KotoMCPConnectorKind,
+        tool: KotoMCPTool,
+        payload: KotoMCPPayload,
+        destination: KotoMCPDestination?
+    ) throws -> String {
+        let args = try buildArguments(kind: kind, tool: tool, payload: payload, destination: destination)
+        return try encodeArgumentsJSON(args)
+    }
+
     public static func buildArguments(
         kind: KotoMCPConnectorKind,
         tool: KotoMCPTool,

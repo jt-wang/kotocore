@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1
+
+- **Hardened Swift JSON serialization against Objective-C exceptions**:
+  - Added `KotoCoreError.invalidRequest` and `KotoCoreClient.encodeRequestJSON(_:)` with `JSONSerialization.isValidJSONObject` validation inside `KotoCoreClient.invoke(_:request:)`, so invalid request values (`Date`, `URL`, `NaN`) throw a catchable Swift error instead of an uncatchable `NSInvalidArgumentException`
+  - Added `KotoMCPMappingError.invalidArguments`, `KotoMCPArgumentMapper.encodeArgumentsJSON(_:)`, and `KotoMCPArgumentMapper.buildArgumentsJSON(kind:tool:payload:destination:)` in `KotoSessionKit` so MCP callers serialize tool arguments safely without duplicating JSON validity guards
+
 ## v0.6.0
 
 - **Adopted official Model Context Protocol Go SDK (`github.com/modelcontextprotocol/go-sdk v1.9.1`)** in `pkg/kotocore` (`mcp_client.go`, `mcp_oauth.go`):

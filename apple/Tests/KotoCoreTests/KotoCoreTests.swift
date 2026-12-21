@@ -148,4 +148,20 @@ final class KotoCoreTests: XCTestCase {
         // State transition bypasses throttle immediately.
         XCTAssertEqual(throttle.evaluate(paused, nowSeconds: 11.8), .emitNow)
     }
+
+    func testEncodeRequestJSONRejectsNonJSONValuesWithoutCrashing() throws {
+        let valid = try KotoCoreClient.encodeRequestJSON(["session_id": "s1", "limit": 10])
+        XCTAssertTrue(valid.contains("session_id"))
+
+        XCTAssertThrowsError(try KotoCoreClient.encodeRequestJSON(["when": Date()])) { error in
+            guard case KotoCoreError.invalidRequest = error else {
+                return XCTFail("Expected KotoCoreError.invalidRequest, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try KotoCoreClient.encodeRequestJSON(["bad_float": Double.nan])) { error in
+            guard case KotoCoreError.invalidRequest = error else {
+                return XCTFail("Expected KotoCoreError.invalidRequest, got \(error)")
+            }
+        }
+    }
 }
