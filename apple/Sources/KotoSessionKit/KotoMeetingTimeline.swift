@@ -63,10 +63,10 @@ public enum KotoSpeakerNormalizer {
         return speakerID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Deterministic 1-based visual rank for theme-free contrast hierarchy (`"s1"` -> 1, `"s2"` -> 2).
+    /// Deterministic visual rank for theme-free contrast hierarchy (`"me"` -> 0, `"s1"` -> 1, `"s2"` -> 2).
     public static func rank(_ speakerID: String) -> Int {
         let norm = normalize(speakerID)
-        if norm == "me" { return 1 }
+        if norm == "me" { return 0 }
         if norm.hasPrefix("s"), let n = Int(norm.dropFirst()), n > 0 {
             return n
         }
@@ -332,6 +332,81 @@ public enum KotoAdaptiveTimeline {
         durationSeconds >= policy.autoSummaryMinSeconds || speakerCount >= policy.multiSpeakerThreshold
     }
 
+    /// Multi-signal auto-summary policy that avoids short background-noise false positives
+    /// while catching sustained solo/non-diarized sessions and explicitly bookmarked recordings.
+    public static func shouldAutoSummarize(
+        durationSeconds: Double,
+        segments: [KotoSpeakerSegment],
+        transcript: String = "",
+        noteCount: Int = 0,
+        policy: KotoAdaptiveTimelinePolicy = .default
+    ) -> Bool {
+        let combinedText: String
+        if !segments.isEmpty {
+            combinedText = segments.map(\.displayText).joined(separator: " ")
+        } else {
+            combinedText = transcript
+        }
+        let totalUnits = textUnitCount(combinedText)
+
+        // Explicit user bookmark/note lowers the threshold to 30 units.
+        if noteCount > 0 && totalUnits >= 30 {
+            return true
+        }
+        // Noise/pocket-silence guard.
+        guard totalUnits >= 40 else { return false }
+
+        // Qualified multi-speaker exchange: >= 30s and >= 2 speakers with >= 2 turns or >= 12 units each.
+        if durationSeconds >= 30.0 {
+            var turnsBySpeaker: [String: Int] = [:]
+            var unitsBySpeaker: [String: Int] = [:]
+            for seg in segments {
+                let spk = KotoSpeakerNormalizer.normalize(seg.speaker)
+                guard !spk.isEmpty else { continue }
+                let u = textUnitCount(seg.displayText)
+                guard u > 0 else { continue }
+                turnsBySpeaker[spk, default: 0] += 1
+                unitsBySpeaker[spk, default: 0] += u
+            }
+            let qualified = turnsBySpeaker.keys.filter { spk in
+                (turnsBySpeaker[spk] ?? 0) >= 2 || (unitsBySpeaker[spk] ?? 0) >= 12
+            }.count
+            if qualified >= policy.multiSpeakerThreshold {
+                return true
+            }
+        }
+
+        // Sustained session (including non-diarized local ASR): >= 90s and >= 120 units.
+        if durationSeconds >= 90.0 && totalUnits >= 120 {
+            return true
+        }
+        return false
+    }
+
+    /// Counts mixed CJK characters (1 unit each) + non-CJK whitespace-delimited words (1 unit each).
+    public static func textUnitCount(_ text: String) -> Int {
+        var units = 0
+        var inWord = false
+        for scalar in text.unicodeScalars {
+            if isCJK(scalar) {
+                if inWord {
+                    units += 1
+                    inWord = false
+                }
+                units += 1
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                inWord = true
+            } else if inWord {
+                units += 1
+                inWord = false
+            }
+        }
+        if inWord {
+            units += 1
+        }
+        return units
+    }
+
     /// Merges adjacent segments spoken by the same canonical speaker into clean turns.
     public static func coalesce(_ segments: [KotoSpeakerSegment]) -> [KotoSpeakerSegment] {
         var out: [KotoSpeakerSegment] = []
@@ -416,10 +491,117 @@ public enum KotoAdaptiveTimeline {
     }
 }
 
+/// A timestamped bookmark or quick note captured during a recording to anchor summaries.
+public struct KotoSessionNote: Codable, Hashable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case bookmark
+        case note
+    }
+
+    public var id: String
+    public var timestampMs: Int64
+    public var kind: Kind
+    public var text: String
+    public var anchorSegmentID: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        timestampMs: Int64,
+        kind: Kind = .bookmark,
+        text: String = "",
+        anchorSegmentID: String? = nil
+    ) {
+        self.id = id
+        self.timestampMs = max(0, timestampMs)
+        self.kind = kind
+        self.text = text
+        self.anchorSegmentID = anchorSegmentID
+    }
+
+    public var formattedTimestamp: String {
+        KotoTimelineFormat.timestamp(ms: timestampMs)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case timestampMs = "timestamp_ms"
+        case kind
+        case text
+        case anchorSegmentID = "anchor_segment_id"
+    }
+}
+
+/// Immutable version snapshot of a generated summary so users can regenerate with a different
+/// template, model, or steering instruction and compare or roll back losslessly.
+public struct KotoSummaryVersion: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var version: Int
+    public var title: String
+    public var body: String
+    public var takeaways: [String]
+    public var todos: [String]
+    public var templateID: String
+    public var modelLabel: String
+    public var instruction: String
+    public var createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        version: Int = 1,
+        title: String = "",
+        body: String = "",
+        takeaways: [String] = [],
+        todos: [String] = [],
+        templateID: String = "default",
+        modelLabel: String = "",
+        instruction: String = "",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.version = max(1, version)
+        self.title = title
+        self.body = body
+        self.takeaways = takeaways
+        self.todos = todos
+        self.templateID = templateID
+        self.modelLabel = modelLabel
+        self.instruction = instruction
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case version
+        case title
+        case body
+        case takeaways
+        case todos
+        case templateID = "template_id"
+        case modelLabel = "model_label"
+        case instruction
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        self.takeaways = try c.decodeIfPresent([String].self, forKey: .takeaways) ?? []
+        self.todos = try c.decodeIfPresent([String].self, forKey: .todos) ?? []
+        self.templateID = try c.decodeIfPresent(String.self, forKey: .templateID) ?? "default"
+        self.modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? ""
+        self.instruction = try c.decodeIfPresent(String.self, forKey: .instruction) ?? ""
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
+
 /// Structured meeting summary & diarized timeline artifact (`kotocore/1`-compatible).
 public struct KotoMeetingSummary: Codable, Hashable, Sendable {
     public var title: String
     public var body: String
+    public var takeaways: [String]
     public var todos: [String]
     public var generatedAt: Date?
     /// Optional diarization provenance label (e.g. `"moss-td"`, `"soniox"`).
@@ -427,36 +609,99 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
     public var segments: [KotoSpeakerSegment]
     public var roster: KotoSpeakerRoster
     public var sentReceipts: [KotoMCPSentReceipt]
+    public var notes: [KotoSessionNote]
+    public var versions: [KotoSummaryVersion]
+    public var activeVersionID: String?
 
     public init(
         title: String = "",
         body: String = "",
+        takeaways: [String] = [],
         todos: [String] = [],
         generatedAt: Date? = nil,
         refinedBy: String? = nil,
         segments: [KotoSpeakerSegment] = [],
         roster: KotoSpeakerRoster = KotoSpeakerRoster(),
-        sentReceipts: [KotoMCPSentReceipt] = []
+        sentReceipts: [KotoMCPSentReceipt] = [],
+        notes: [KotoSessionNote] = [],
+        versions: [KotoSummaryVersion] = [],
+        activeVersionID: String? = nil
     ) {
         self.title = title
         self.body = body
+        self.takeaways = takeaways
         self.todos = todos
         self.generatedAt = generatedAt
         self.refinedBy = refinedBy
         self.segments = segments
         self.roster = roster
         self.sentReceipts = sentReceipts
+        self.notes = notes
+        self.versions = versions
+        self.activeVersionID = activeVersionID
     }
 
     /// True when the host UI should present the dual-tab Summary | Transcript view.
     public var hasMeetingView: Bool {
         !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !takeaways.isEmpty
             || !todos.isEmpty
             || KotoAdaptiveTimeline.shouldShowSpeakerBadges(for: segments)
     }
 
     public var speakerCount: Int {
         KotoAdaptiveTimeline.distinctSpeakerIDs(in: segments).count
+    }
+
+    /// Appends a new immutable summary version, makes it active, and updates top-level fields.
+    @discardableResult
+    public mutating func recordVersion(
+        title: String,
+        body: String,
+        takeaways: [String] = [],
+        todos: [String] = [],
+        templateID: String = "default",
+        modelLabel: String = "",
+        instruction: String = "",
+        createdAt: Date = Date(),
+        maxVersions: Int = 5
+    ) -> KotoSummaryVersion {
+        let nextNum = (versions.map(\.version).max() ?? 0) + 1
+        let snap = KotoSummaryVersion(
+            version: nextNum,
+            title: title,
+            body: body,
+            takeaways: takeaways,
+            todos: todos,
+            templateID: templateID,
+            modelLabel: modelLabel,
+            instruction: instruction,
+            createdAt: createdAt
+        )
+        versions.append(snap)
+        if maxVersions > 0 && versions.count > maxVersions {
+            versions.removeFirst(versions.count - maxVersions)
+        }
+        self.title = snap.title
+        self.body = snap.body
+        self.takeaways = snap.takeaways
+        self.todos = snap.todos
+        self.generatedAt = snap.createdAt
+        self.activeVersionID = snap.id
+        return snap
+    }
+
+    /// Switches the active displayed summary to an earlier saved version without deleting newer ones.
+    @discardableResult
+    public mutating func selectVersion(id: String) -> Bool {
+        guard let snap = versions.first(where: { $0.id == id }) else { return false }
+        self.title = snap.title
+        self.body = snap.body
+        self.takeaways = snap.takeaways
+        self.todos = snap.todos
+        self.generatedAt = snap.createdAt
+        self.activeVersionID = snap.id
+        return true
     }
 
     public func markdownSummary() -> String {
@@ -468,6 +713,12 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanBody.isEmpty {
             parts.append(cleanBody)
+        }
+        let cleanTakeaways = takeaways
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanTakeaways.isEmpty {
+            parts.append(cleanTakeaways.map { "- \($0)" }.joined(separator: "\n"))
         }
         let cleanTodos = todos
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -482,23 +733,31 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case title
         case body
+        case takeaways
         case todos
         case generatedAt = "generated_at"
         case refinedBy = "refined_by"
         case segments
         case roster
         case sentReceipts = "sent_receipts"
+        case notes
+        case versions
+        case activeVersionID = "active_version_id"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        self.takeaways = try c.decodeIfPresent([String].self, forKey: .takeaways) ?? []
         self.todos = try c.decodeIfPresent([String].self, forKey: .todos) ?? []
         self.generatedAt = try c.decodeIfPresent(Date.self, forKey: .generatedAt)
         self.refinedBy = try c.decodeIfPresent(String.self, forKey: .refinedBy)
         self.segments = try c.decodeIfPresent([KotoSpeakerSegment].self, forKey: .segments) ?? []
         self.roster = try c.decodeIfPresent(KotoSpeakerRoster.self, forKey: .roster) ?? KotoSpeakerRoster()
         self.sentReceipts = try c.decodeIfPresent([KotoMCPSentReceipt].self, forKey: .sentReceipts) ?? []
+        self.notes = try c.decodeIfPresent([KotoSessionNote].self, forKey: .notes) ?? []
+        self.versions = try c.decodeIfPresent([KotoSummaryVersion].self, forKey: .versions) ?? []
+        self.activeVersionID = try c.decodeIfPresent(String.self, forKey: .activeVersionID)
     }
 }

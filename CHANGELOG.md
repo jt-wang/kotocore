@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.2
+
+- **Added orthogonal session note, summary versioning, and multi-signal auto-summary primitives to `KotoSessionKit` (`KotoMeetingTimeline.swift`)**:
+  - Added `KotoSessionNote` (timestamped live bookmarks & quick notes) and `KotoSummaryVersion` (immutable summary snapshots with `templateID`, `modelLabel`, and steering `instruction`)
+  - Extended `KotoMeetingSummary` backward-compatibly with `takeaways`, `notes`, `versions`, `activeVersionID`, `recordVersion(...)`, and `selectVersion(id:)` for non-destructive summary iteration and rollback
+  - Added `KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds:segments:transcript:noteCount:policy:)` and `textUnitCount(_:)` to separate real conversations from brief background-noise bleed
+  - Fixed `KotoSpeakerNormalizer.rank("me")` to return `0` (distinct from `"s1"` rank `1`) for clear monochrome visual separation between the local user and remote speakers
+
 ## v0.6.1
 
 - **Hardened Swift JSON serialization against Objective-C exceptions**:

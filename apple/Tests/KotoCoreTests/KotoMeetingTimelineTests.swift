@@ -18,6 +18,7 @@ final class KotoMeetingTimelineTests: XCTestCase {
         XCTAssertEqual(KotoSpeakerNormalizer.shortBadge("s1"), "S1")
         XCTAssertEqual(KotoSpeakerNormalizer.shortBadge("SPEAKER_01"), "S2")
         XCTAssertEqual(KotoSpeakerNormalizer.shortBadge("me"), "Me")
+        XCTAssertEqual(KotoSpeakerNormalizer.rank("me"), 0)
         XCTAssertEqual(KotoSpeakerNormalizer.rank("s1"), 1)
         XCTAssertEqual(KotoSpeakerNormalizer.rank("s2"), 2)
         XCTAssertEqual(KotoSpeakerNormalizer.rank("s3"), 3)
@@ -107,5 +108,91 @@ final class KotoMeetingTimelineTests: XCTestCase {
         let transcript = KotoAdaptiveTimeline.plainTranscript(decoded.segments, roster: decoded.roster)
         XCTAssertTrue(transcript.contains("Host (00:01): Let's start."))
         XCTAssertTrue(transcript.contains("S2 (00:06): Sounds good."))
+    }
+
+    func testMultiSignalAutoSummaryPolicyRejectsNoiseBleedAndAcceptsRealSessions() {
+        // 1. 15s cafe dictation where a background voice adds a single 1-word "s2" bleed -> MUST NOT auto-summarize.
+        let cafeBleed = [
+            KotoSpeakerSegment(id: "1", speaker: "s1", startMs: 0, endMs: 12_000, text: "Remember to ship the build before dinner tonight and verify all tests pass cleanly."),
+            KotoSpeakerSegment(id: "2", speaker: "s2", startMs: 12_500, endMs: 13_000, text: "Thanks"),
+        ]
+        XCTAssertFalse(KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds: 15, segments: cafeBleed))
+
+        // 2. 120s pocket silence with almost no words (<40 units) -> MUST NOT auto-summarize.
+        XCTAssertFalse(KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds: 120, segments: [], transcript: "uh okay"))
+
+        // 3. 35s real two-speaker exchange (both speakers qualified) -> MUST auto-summarize.
+        let quickSync = [
+            KotoSpeakerSegment(id: "1", speaker: "s1", startMs: 0, endMs: 15_000, text: "Let's finalize the model routing slots before we cut the release candidate today."),
+            KotoSpeakerSegment(id: "2", speaker: "s2", startMs: 15_500, endMs: 32_000, text: "Sounds great, let's keep dictation on the fast model and summaries on the reasoning model so latency stays crisp."),
+            KotoSpeakerSegment(id: "3", speaker: "s1", startMs: 32_500, endMs: 35_000, text: "Agreed, I will wire that up now and share the build."),
+        ]
+        XCTAssertTrue(KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds: 35, segments: quickSync))
+
+        // 4. 95s single-speaker / non-diarized session with >=120 CJK/word units -> MUST auto-summarize.
+        let longChinese = String(repeating: "今天我们复盘了多端同步协议和会议纪要流式生成的落地细节。", count: 6)
+        XCTAssertTrue(KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds: 95, segments: [], transcript: longChinese))
+
+        // 5. Shorter session where user explicitly added a live bookmark/note (>=30 units) -> MUST auto-summarize.
+        let marked = String(repeating: "决定把日常润色和深度纪要拆成两个模型角色。", count: 3)
+        XCTAssertTrue(KotoAdaptiveTimeline.shouldAutoSummarize(durationSeconds: 22, segments: [], transcript: marked, noteCount: 1))
+    }
+
+    func testSummaryVersionsNotesAndBackwardCompatibleDecoding() throws {
+        var summary = KotoMeetingSummary(
+            notes: [
+                KotoSessionNote(id: "n1", timestampMs: 12_000, kind: .bookmark, text: ""),
+                KotoSessionNote(id: "n2", timestampMs: 45_000, kind: .note, text: "Confirm release checklist"),
+            ]
+        )
+        let v1 = summary.recordVersion(
+            title: "Sync v1",
+            body: "Initial summary.",
+            takeaways: ["Keep one record button"],
+            todos: ["Cut release tag"],
+            templateID: "default",
+            modelLabel: "fast-model"
+        )
+        XCTAssertEqual(v1.version, 1)
+        XCTAssertEqual(summary.activeVersionID, v1.id)
+        XCTAssertEqual(summary.versions.count, 1)
+        XCTAssertTrue(summary.hasMeetingView)
+
+        let v2 = summary.recordVersion(
+            title: "Sync v2",
+            body: "Deeper reasoning summary.",
+            takeaways: ["Keep one record button", "Split fast vs reasoning LLM"],
+            todos: ["Cut release tag", "Run eval suite"],
+            templateID: "executive",
+            modelLabel: "reasoning-model",
+            instruction: "Focus on architecture decisions"
+        )
+        XCTAssertEqual(v2.version, 2)
+        XCTAssertEqual(summary.activeVersionID, v2.id)
+        XCTAssertEqual(summary.title, "Sync v2")
+        XCTAssertEqual(summary.takeaways.count, 2)
+        XCTAssertTrue(summary.markdownSummary().contains("- Split fast vs reasoning LLM"))
+
+        // Non-destructive rollback to v1 restores v1 fields cleanly.
+        XCTAssertTrue(summary.selectVersion(id: v1.id))
+        XCTAssertEqual(summary.activeVersionID, v1.id)
+        XCTAssertEqual(summary.title, "Sync v1")
+        XCTAssertEqual(summary.takeaways, ["Keep one record button"])
+
+        // Round-trip Codable preserves notes & versions.
+        let encoded = try JSONEncoder().encode(summary)
+        let decoded = try JSONDecoder().decode(KotoMeetingSummary.self, from: encoded)
+        XCTAssertEqual(decoded.notes.count, 2)
+        XCTAssertEqual(decoded.versions.count, 2)
+        XCTAssertEqual(decoded.activeVersionID, v1.id)
+
+        // Legacy v0.6.0 JSON without takeaways/notes/versions still decodes cleanly.
+        let legacyJSON = #"{"title":"Legacy","body":"Old body","todos":["A"],"segments":[],"roster":{"bindings":{}},"sent_receipts":[]}"#
+        let legacy = try JSONDecoder().decode(KotoMeetingSummary.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacy.title, "Legacy")
+        XCTAssertTrue(legacy.takeaways.isEmpty)
+        XCTAssertTrue(legacy.notes.isEmpty)
+        XCTAssertTrue(legacy.versions.isEmpty)
+        XCTAssertNil(legacy.activeVersionID)
     }
 }
