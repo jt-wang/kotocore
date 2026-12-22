@@ -28,6 +28,16 @@ public final class KotoSessionContinuity: @unchecked Sendable {
 
     public init() {}
 
+    deinit {
+        lock.lock()
+        let targets = Array(continuations.values)
+        continuations.removeAll()
+        lock.unlock()
+        for c in targets {
+            c.finish()
+        }
+    }
+
     public var phase: Phase {
         lock.lock()
         defer { lock.unlock() }
@@ -53,6 +63,22 @@ public final class KotoSessionContinuity: @unchecked Sendable {
         transition(to: .active, emit: .started)
     }
 
+    public func pauseSession(reason: String = "user_paused") {
+        lock.lock()
+        let wasActive = (_phase == .active)
+        if wasActive { _phase = .paused }
+        lock.unlock()
+        if wasActive { broadcast(.paused(reason: reason)) }
+    }
+
+    public func resumeSession() {
+        lock.lock()
+        let canResume = (_phase == .paused || _phase == .interrupted)
+        if canResume { _phase = .active }
+        lock.unlock()
+        if canResume { broadcast(.resumed) }
+    }
+
     public func handleInterruptionBegan(reason: String = "system_interruption") {
         lock.lock()
         let wasActive = (_phase == .active)
@@ -64,9 +90,18 @@ public final class KotoSessionContinuity: @unchecked Sendable {
     public func handleInterruptionEnded(shouldResume: Bool) {
         lock.lock()
         let wasInterrupted = (_phase == .interrupted)
-        if wasInterrupted && shouldResume { _phase = .active }
+        var emitted: KotoContinuityEvent?
+        if wasInterrupted {
+            if shouldResume {
+                _phase = .active
+                emitted = .resumed
+            } else {
+                _phase = .paused
+                emitted = .paused(reason: "interruption_ended")
+            }
+        }
         lock.unlock()
-        if wasInterrupted && shouldResume { broadcast(.resumed) }
+        if let emitted { broadcast(emitted) }
     }
 
     public func handleRouteChange(deviceName: String, isHeadset: Bool) {
@@ -80,8 +115,11 @@ public final class KotoSessionContinuity: @unchecked Sendable {
     private func transition(to next: Phase, emit event: KotoContinuityEvent) {
         lock.lock()
         _phase = next
+        let targets = Array(continuations.values)
         lock.unlock()
-        broadcast(event)
+        for c in targets {
+            c.yield(event)
+        }
     }
 
     private func broadcast(_ event: KotoContinuityEvent) {

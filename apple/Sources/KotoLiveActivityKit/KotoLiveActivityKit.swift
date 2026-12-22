@@ -41,6 +41,30 @@ public struct KotoLiveState: Codable, Hashable, Sendable {
         case state, stage, controlMode, elapsedSeconds, startedAt, primaryLine, secondaryLine, progress
     }
 
+    public static let maxLineBytes = 1024
+
+    /// Returns a copy with `primaryLine` and `secondaryLine` clamped cleanly on UTF-8 boundaries
+    /// so ActivityKit JSON payloads stay safely under Apple's 4 KB ceiling.
+    public func clampedToBudget(maxPrimaryBytes: Int = KotoLiveState.maxLineBytes, maxSecondaryBytes: Int = 512) -> KotoLiveState {
+        var copy = self
+        copy.primaryLine = Self.clampUTF8(copy.primaryLine, maxBytes: maxPrimaryBytes)
+        copy.secondaryLine = Self.clampUTF8(copy.secondaryLine, maxBytes: maxSecondaryBytes)
+        return copy
+    }
+
+    private static func clampUTF8(_ value: String, maxBytes: Int) -> String {
+        guard maxBytes > 0, value.utf8.count > maxBytes else { return value }
+        var out = ""
+        var used = 0
+        for ch in value {
+            let cost = String(ch).utf8.count
+            if used + cost > maxBytes { break }
+            out.append(ch)
+            used += cost
+        }
+        return out
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.state = try c.decodeIfPresent(String.self, forKey: .state) ?? "active"
@@ -154,14 +178,25 @@ public struct KotoSessionAttributes: ActivityAttributes {
 }
 
 /// Headless ActivityKit controller (start / leading+trailing coalesced update / end / orphan sweep).
+/// Serializes async ActivityKit operations on `@MainActor` so rapid updates and endings never reorder.
 @available(iOS 16.2, *)
+@MainActor
 public final class KotoLiveActivityController {
     private let throttle: LiveActivityThrottle
     private var activity: Activity<KotoSessionAttributes>?
     private var trailingTask: Task<Void, Never>?
+    private var operationTail: Task<Void, Never>?
 
     public init(minUpdateInterval: TimeInterval = 1.5) {
         self.throttle = LiveActivityThrottle(minIntervalSeconds: minUpdateInterval)
+    }
+
+    private func enqueue(_ work: @escaping @Sendable () async -> Void) {
+        let prev = operationTail
+        operationTail = Task {
+            _ = await prev?.value
+            await work()
+        }
     }
 
     public var isSupported: Bool {
@@ -169,7 +204,8 @@ public final class KotoLiveActivityController {
     }
 
     public var isActive: Bool {
-        activity != nil
+        guard let activity else { return false }
+        return activity.activityState == .active
     }
 
     /// Ends any orphaned `KotoSessionAttributes` Live Activities left behind by a prior crash/termination.
@@ -178,9 +214,12 @@ public final class KotoLiveActivityController {
         trailingTask = nil
         activity = nil
         throttle.reset()
-        let content = finalState.map { ActivityContent(state: $0, staleDate: nil) }
-        for existing in Activity<KotoSessionAttributes>.activities {
-            Task { await existing.end(content, dismissalPolicy: .immediate) }
+        let content = finalState.map { ActivityContent(state: $0.clampedToBudget(), staleDate: nil) }
+        let existingList = Activity<KotoSessionAttributes>.activities
+        enqueue {
+            for existing in existingList {
+                await existing.end(content, dismissalPolicy: .immediate)
+            }
         }
     }
 
@@ -188,8 +227,15 @@ public final class KotoLiveActivityController {
     /// (e.g. after app relaunch) so the host never spawns duplicate Dynamic Islands.
     @discardableResult
     public func adoptExistingIfPresent(sessionId: String? = nil) -> Bool {
-        if activity != nil { return true }
+        if let current = activity {
+            if current.activityState == .active {
+                return true
+            }
+            activity = nil
+            throttle.reset()
+        }
         let existing = Activity<KotoSessionAttributes>.activities.first { act in
+            guard act.activityState == .active else { return false }
             guard let sessionId, !sessionId.isEmpty else { return true }
             return act.attributes.sessionId == sessionId
         }
@@ -203,12 +249,17 @@ public final class KotoLiveActivityController {
         guard isSupported else { return false }
         trailingTask?.cancel()
         trailingTask = nil
+        if let previous = activity {
+            activity = nil
+            enqueue { await previous.end(nil, dismissalPolicy: .immediate) }
+        }
         throttle.reset()
+        let clamped = initial.clampedToBudget()
         let attrs = KotoSessionAttributes(sessionId: sessionId, title: title)
         let stale = staleAfter.map { Date().addingTimeInterval($0) }
-        let content = ActivityContent(state: initial, staleDate: stale)
+        let content = ActivityContent(state: clamped, staleDate: stale)
         activity = try Activity.request(attributes: attrs, content: content, pushType: nil)
-        _ = throttle.evaluate(initial, nowSeconds: Date().timeIntervalSinceReferenceDate)
+        _ = throttle.evaluate(clamped, nowSeconds: Date().timeIntervalSinceReferenceDate)
         return true
     }
 
@@ -229,28 +280,32 @@ public final class KotoLiveActivityController {
     }
 
     public func update(_ state: KotoLiveState, staleAfter: TimeInterval? = 1800, intervalOverride: TimeInterval? = nil) {
-        guard let act = activity else { return }
+        guard let act = activity, act.activityState == .active else {
+            activity = nil
+            return
+        }
+        let clamped = state.clampedToBudget()
         let now = Date().timeIntervalSinceReferenceDate
-        switch throttle.evaluate(state, nowSeconds: now, intervalOverride: intervalOverride) {
+        switch throttle.evaluate(clamped, nowSeconds: now, intervalOverride: intervalOverride) {
         case .emitNow:
             trailingTask?.cancel()
             trailingTask = nil
             let stale = staleAfter.map { Date().addingTimeInterval($0) }
-            let content = ActivityContent(state: state, staleDate: stale)
-            Task { await act.update(content) }
+            let content = ActivityContent(state: clamped, staleDate: stale)
+            enqueue { await act.update(content) }
         case .suppress:
             break
         case .deferTrailing(let delay):
             trailingTask?.cancel()
-            trailingTask = Task { [weak self, weak act] in
+            trailingTask = Task { @MainActor [weak self, weak act] in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, let self, let act else { return }
+                guard !Task.isCancelled, let self, let act, act.activityState == .active else { return }
                 guard let flushed = self.throttle.consumePending(nowSeconds: Date().timeIntervalSinceReferenceDate) else {
                     return
                 }
                 let stale = staleAfter.map { Date().addingTimeInterval($0) }
-                let content = ActivityContent(state: flushed, staleDate: stale)
-                await act.update(content)
+                let content = ActivityContent(state: flushed.clampedToBudget(), staleDate: stale)
+                self.enqueue { await act.update(content) }
             }
         }
     }
@@ -261,11 +316,11 @@ public final class KotoLiveActivityController {
         guard let act = activity else { return }
         activity = nil
         throttle.reset()
-        let content = finalState.map { ActivityContent(state: $0, staleDate: nil) }
+        let content = finalState.map { ActivityContent(state: $0.clampedToBudget(), staleDate: nil) }
         let policy: ActivityUIDismissalPolicy = dismissAfter.map {
             .after(Date().addingTimeInterval($0))
         } ?? .immediate
-        Task { await act.end(content, dismissalPolicy: policy) }
+        enqueue { await act.end(content, dismissalPolicy: policy) }
     }
 }
 #endif

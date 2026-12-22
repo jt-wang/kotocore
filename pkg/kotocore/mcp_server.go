@@ -315,6 +315,10 @@ func (st *Store) HandleMcpRPC(raw []byte) RPCResponse {
 			},
 		}
 	default:
+		// Per JSON-RPC 2.0 / MCP spec, notifications omit `id` and expect no error response.
+		if req.ID == nil || strings.HasPrefix(req.Method, "notifications/") {
+			return RPCResponse{}
+		}
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,

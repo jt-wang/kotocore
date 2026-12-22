@@ -197,6 +197,9 @@ func (st *Store) Invoke(method string, reqJSON string) string {
 		return marshalOK(map[string]any{"sessions": st.ListSessions(req.Limit)})
 
 	case "session.snapshot":
+		if !st.Capabilities().LivePresence {
+			return marshalErr("capability_disabled", "live presence capability is disabled")
+		}
 		var req struct {
 			SessionID string `json:"session_id"`
 		}
@@ -228,6 +231,9 @@ func (st *Store) Invoke(method string, reqJSON string) string {
 		return marshalOK(map[string]any{"segment": seg, "event": ev})
 
 	case "event.emit":
+		if !st.Capabilities().LivePresence {
+			return marshalErr("capability_disabled", "live presence capability is disabled")
+		}
 		var req EventEmitReq
 		if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
 			return marshalErr("invalid_json", err.Error())
@@ -239,6 +245,9 @@ func (st *Store) Invoke(method string, reqJSON string) string {
 		return marshalOK(map[string]any{"event": ev})
 
 	case "event.poll":
+		if !st.Capabilities().LivePresence {
+			return marshalErr("capability_disabled", "live presence capability is disabled")
+		}
 		var req EventPollReq
 		if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
 			return marshalErr("invalid_json", err.Error())

@@ -94,8 +94,12 @@ func normalizeAudioStatus(raw string) string {
 }
 
 func resolveSpeakerNameLocked(ss *sessionState, speakerID string) string {
-	if ss == nil || speakerID == "" || len(ss.speakers) == 0 {
+	norm := NormalizeSpeakerID(speakerID)
+	if ss == nil || norm == "" || len(ss.speakers) == 0 {
 		return speakerID
+	}
+	if b, ok := ss.speakers[norm]; ok && b.Confirmed && b.DisplayName != "" {
+		return b.DisplayName
 	}
 	if b, ok := ss.speakers[speakerID]; ok && b.Confirmed && b.DisplayName != "" {
 		return b.DisplayName
@@ -112,7 +116,7 @@ func (st *Store) SuggestSpeaker(req SpeakerSuggestReq) (SpeakerBinding, error) {
 		st.mu.Unlock()
 		return SpeakerBinding{}, fmt.Errorf("session %q not found", req.SessionID)
 	}
-	spkID := strings.TrimSpace(req.SpeakerID)
+	spkID := NormalizeSpeakerID(req.SpeakerID)
 	sugName := strings.TrimSpace(req.SuggestedName)
 	if spkID == "" || sugName == "" {
 		st.mu.Unlock()
@@ -162,7 +166,7 @@ func (st *Store) BindSpeaker(req SpeakerBindReq) (SpeakerBinding, error) {
 		st.mu.Unlock()
 		return SpeakerBinding{}, fmt.Errorf("session %q not found", req.SessionID)
 	}
-	spkID := strings.TrimSpace(req.SpeakerID)
+	spkID := NormalizeSpeakerID(req.SpeakerID)
 	name := strings.TrimSpace(req.DisplayName)
 	if spkID == "" || name == "" {
 		st.mu.Unlock()
@@ -178,7 +182,7 @@ func (st *Store) BindSpeaker(req SpeakerBindReq) (SpeakerBinding, error) {
 		DisplayName:   name,
 		SuggestedName: prev.SuggestedName,
 		Confidence:    prev.Confidence,
-		Confirmed:     req.Confirmed || true,
+		Confirmed:     req.Confirmed,
 		Remember:      req.Remember,
 		EvidenceRef:   prev.EvidenceRef,
 		UpdatedAtMs:   now,

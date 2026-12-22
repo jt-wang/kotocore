@@ -482,12 +482,8 @@ func (st *Store) UpsertSegment(req SegmentUpsertReq) (Segment, Event, error) {
 		// Commit Horizon invariant: once committed, raw Text & timing never silently churn.
 		if prev.Committed && !req.ForceRewrite {
 			seg.Text = prev.Text
-			if seg.StartMs == 0 {
-				seg.StartMs = prev.StartMs
-			}
-			if seg.EndMs == 0 {
-				seg.EndMs = prev.EndMs
-			}
+			seg.StartMs = prev.StartMs
+			seg.EndMs = prev.EndMs
 			seg.Committed = true
 			seg.Final = true
 		}
@@ -884,6 +880,10 @@ func (st *Store) resolveRefsLocked(defaultSessionID string, refs []ArtifactRef) 
 			}
 			if matchedIdx >= 0 {
 				seg := ss.segments[matchedIdx]
+				displayText := seg.RevisedText
+				if strings.TrimSpace(displayText) == "" {
+					displayText = seg.Text
+				}
 				out = append(out, ResolvedRef{
 					SessionID: sid,
 					SegmentID: seg.ID,
@@ -891,8 +891,8 @@ func (st *Store) resolveRefsLocked(defaultSessionID string, refs []ArtifactRef) 
 					Valid:     true,
 					StartMs:   start,
 					EndMs:     end,
-					Speaker:   seg.Speaker,
-					Excerpt:   clipExcerpt(seg.Text, 160),
+					Speaker:   resolveSpeakerNameLocked(ss, seg.Speaker),
+					Excerpt:   clipExcerpt(displayText, 160),
 					Label:     ref.Label,
 				})
 			} else {
@@ -1105,7 +1105,11 @@ func (st *Store) QuerySessions(req SessionQueryReq) SessionQueryResp {
 					continue
 				}
 			}
-			if len(words) > 0 && !containsAllWords(seg.Text, words) {
+			effectiveText := seg.RevisedText
+			if strings.TrimSpace(effectiveText) == "" {
+				effectiveText = seg.Text
+			}
+			if len(words) > 0 && !containsAllWords(effectiveText, words) && !containsAllWords(seg.Text, words) {
 				continue
 			}
 			hit := QueryHit{
@@ -1115,8 +1119,8 @@ func (st *Store) QuerySessions(req SessionQueryReq) SessionQueryResp {
 				Source:    seg.Source,
 				StartMs:   seg.StartMs,
 				EndMs:     seg.EndMs,
-				Speaker:   seg.Speaker,
-				Text:      seg.Text,
+				Speaker:   resolveSpeakerNameLocked(ss, seg.Speaker),
+				Text:      effectiveText,
 			}
 			cost := len(hit.Text) + len(hit.Title) + 64
 			if len(hits) >= limit || usedBytes+cost > maxBytes {

@@ -193,6 +193,23 @@ final class KotoMeetingTimelineTests: XCTestCase {
         XCTAssertTrue(legacy.takeaways.isEmpty)
         XCTAssertTrue(legacy.notes.isEmpty)
         XCTAssertTrue(legacy.versions.isEmpty)
+
+        // Recording a new version on a legacy unversioned summary snapshots v1 cleanly.
+        var migrated = legacy
+        let vNew = migrated.recordVersion(title: "Legacy v2", body: "Updated body")
+        XCTAssertEqual(vNew.version, 2)
+        XCTAssertEqual(migrated.versions.count, 2)
+        XCTAssertEqual(migrated.versions[0].body, "Old body")
+
+        // Confirmed=false is respected and multi-target receipts do not clobber each other.
+        var roster = KotoSpeakerRoster()
+        roster.bind(speakerID: "S01", displayName: "Draft", confirmed: false)
+        XCTAssertEqual(roster.binding(for: "s1")?.confirmed, false)
+        migrated.upsertReceipt(KotoMCPSentReceipt(connectorID: "notion", connectorName: "Notion", targetID: "p1", targetLabel: "Page 1"))
+        migrated.upsertReceipt(KotoMCPSentReceipt(connectorID: "notion", connectorName: "Notion", targetID: "p2", targetLabel: "Page 2"))
+        XCTAssertEqual(migrated.sentReceipts.count, 2)
+        migrated.upsertReceipt(KotoMCPSentReceipt(connectorID: "notion", connectorName: "Notion", targetID: "p1", targetLabel: "Page 1 updated"))
+        XCTAssertEqual(migrated.sentReceipts.count, 2)
         XCTAssertNil(legacy.activeVersionID)
     }
 }

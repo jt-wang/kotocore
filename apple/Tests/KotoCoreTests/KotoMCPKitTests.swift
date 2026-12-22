@@ -2,110 +2,90 @@ import XCTest
 @testable import KotoSessionKit
 
 final class KotoMCPKitTests: XCTestCase {
-    func testServerConfigDecodesLegacyJSONAndRecommendsWriteToolWithCallerPreferences() throws {
-        let legacyCfgJSON = #"{"id":"notion","kind":"notion","name":"Notion","endpoint":"https://mcp.notion.com/mcp","authMode":"oauth","customHeaderName":"Authorization","connected":true,"needsReconnect":false,"accountLabel":"","defaultTool":"","contentScope":"summary_and_transcript","discoveredTools":[]}"#
+    func testServerConfigDecodesOpaqueKindStringAndRecommendsWriteTool() throws {
+        let legacyCfgJSON = #"{"id":"docs","kind":"workspace-doc","name":"Docs","endpoint":"https://mcp.example.com/mcp","authMode":"oauth","customHeaderName":"Authorization","connected":true,"needsReconnect":false,"accountLabel":"","defaultTool":"","contentScope":"summary_and_transcript","discoveredTools":[]}"#
         let decodedLegacy = try JSONDecoder().decode(KotoMCPServerConfig.self, from: Data(legacyCfgJSON.utf8))
-        XCTAssertEqual(decodedLegacy.id, "notion")
-        XCTAssertEqual(decodedLegacy.kind, .notion)
+        XCTAssertEqual(decodedLegacy.id, "docs")
+        XCTAssertEqual(decodedLegacy.kind, "workspace-doc")
         XCTAssertTrue(decodedLegacy.connected)
 
-        let jiraTools = [
+        let tools = [
             KotoMCPTool(name: "list_projects", readOnlyHint: true),
             KotoMCPTool(name: "add_comment", readOnlyHint: false),
-            KotoMCPTool(name: "createJiraIssue", readOnlyHint: false),
+            KotoMCPTool(name: "create_entry", readOnlyHint: false),
         ]
-        let picked = KotoMCPTool.recommendedWriteTool(from: jiraTools, preferredTools: ["createJiraIssue", "create_issue"])
-        XCTAssertEqual(picked?.name, "createJiraIssue")
+        let picked = KotoMCPTool.recommendedWriteTool(from: tools, preferredTools: ["create_entry"])
+        XCTAssertEqual(picked?.name, "create_entry")
 
         let cfg = KotoMCPServerConfig(
-            id: "jira",
-            kind: .custom,
-            name: "Jira",
-            endpoint: "https://mcp.atlassian.com/v1/mcp",
-            discoveredTools: jiraTools
+            id: "tracker",
+            kind: "custom",
+            name: "Tracker",
+            endpoint: "https://mcp.example.com/v1",
+            discoveredTools: tools
         )
-        XCTAssertEqual(cfg.resolvedTool(preferredTools: ["createJiraIssue"])?.name, "createJiraIssue")
+        XCTAssertEqual(cfg.resolvedTool(preferredTools: ["create_entry"])?.name, "create_entry")
         XCTAssertEqual(cfg.resolvedTool?.name, "add_comment")
     }
 
-    func testNotionArgumentMappingUsesDraftWhenNoDestinationAndStripsDuplicateHeading() throws {
+    func testPayloadRendersSummaryTakeawaysTodosAndStripsDuplicateHeading() {
         let payload = KotoMCPPayload(
             title: "Weekly Sync",
-            summary: "# Weekly Sync\n\nAligned on v0.6.0 timeline.",
-            todos: ["Ship v0.6.0"],
-            transcript: "Alice: Let's ship today.",
+            summary: "# Weekly Sync\n\nAligned on v0.7.0 scope.",
+            takeaways: ["Keep KotoCore strictly protocol-only"],
+            todos: ["Ship v0.7.0"],
+            transcript: "Alice: Let's keep it clean.",
             scope: .summaryOnly
         )
-        let tool = KotoMCPTool(name: "notion-create-pages", title: nil, description: "Create pages")
-        let args = try KotoMCPArgumentMapper.buildArguments(
-            kind: .notion,
-            tool: tool,
-            payload: payload,
-            destination: nil
-        )
-        XCTAssertEqual(args["creation_mode"] as? String, "draft")
-        XCTAssertEqual(args["allow_async"] as? Bool, false)
-        XCTAssertNil(args["parent"])
-        let pages = try XCTUnwrap(args["pages"] as? [[String: Any]])
-        XCTAssertEqual(pages.count, 1)
-        let props = try XCTUnwrap(pages[0]["properties"] as? [String: Any])
-        XCTAssertEqual(props["title"] as? String, "Weekly Sync")
-        let content = try XCTUnwrap(pages[0]["content"] as? String)
-        XCTAssertFalse(content.hasPrefix("# Weekly Sync"))
-        XCTAssertTrue(content.contains("Aligned on v0.6.0 timeline."))
-        XCTAssertTrue(content.contains("- [ ] Ship v0.6.0"))
+        let md = payload.renderMarkdown(stripLeadingHeading: true)
+        XCTAssertFalse(md.hasPrefix("# Weekly Sync"))
+        XCTAssertTrue(md.contains("Aligned on v0.7.0 scope."))
+        XCTAssertTrue(md.contains("- Keep KotoCore strictly protocol-only"))
+        XCTAssertTrue(md.contains("- [ ] Ship v0.7.0"))
+        XCTAssertFalse(md.contains("Alice: Let's keep it clean."))
     }
 
-    func testFeishuDestinationParserAndCreateDocMapping() throws {
-        let folderDest = KotoMCPDestination.parse(kind: .feishu, input: "https://example.feishu.cn/drive/folder/fldcnAbc123456")
-        XCTAssertEqual(folderDest?.id, "fldcnAbc123456")
-        XCTAssertEqual(folderDest?.kind, "folder_token")
-
-        let wikiDest = KotoMCPDestination.parse(kind: .feishu, input: "https://example.feishu.cn/wiki/wikcnZyx987654")
-        XCTAssertEqual(wikiDest?.id, "wikcnZyx987654")
-        XCTAssertEqual(wikiDest?.kind, "wiki_node")
+    func testGenericSchemaMapperHandlesFieldsDestinationAndRequiredErrors() throws {
+        let dest = KotoMCPDestination.generic(input: "  folder_123  ", kind: "folder_token")
+        XCTAssertEqual(dest?.id, "folder_123")
+        XCTAssertEqual(dest?.kind, "folder_token")
+        XCTAssertNil(KotoMCPDestination.generic(input: "   "))
 
         let tool = KotoMCPTool(
             name: "create-doc",
-            title: nil,
-            description: "Create Feishu cloud doc",
-            inputSchemaJSON: #"{"type":"object","properties":{"title":{"type":"string"},"markdown":{"type":"string"},"folder_token":{"type":"string"}}}"#
+            title: "Create Doc",
+            description: "Create a generic document",
+            inputSchemaJSON: #"{"type":"object","properties":{"title":{"type":"string"},"markdown":{"type":"string"},"takeaways":{"type":"array"},"todos":{"type":"string"},"folder_token":{"type":"string"}},"required":["title","markdown"]}"#
         )
-        let payload = KotoMCPPayload(title: "Design Review", summary: "Two key items.", todos: [], transcript: "", scope: .summaryOnly)
-        let args = try KotoMCPArgumentMapper.buildArguments(kind: .feishu, tool: tool, payload: payload, destination: folderDest)
+        XCTAssertEqual(tool.friendlyActionKey, "Create Doc")
+
+        let payload = KotoMCPPayload(
+            title: "Design Review",
+            summary: "Two key items.",
+            takeaways: ["Drop vendor rules"],
+            todos: ["Update docs"],
+            scope: .summaryOnly
+        )
+        let args = try KotoMCPArgumentMapper.buildArguments(tool: tool, payload: payload, destination: dest)
         XCTAssertEqual(args["title"] as? String, "Design Review")
-        XCTAssertEqual(args["folder_token"] as? String, "fldcnAbc123456")
+        XCTAssertEqual(args["folder_token"] as? String, "folder_123")
+        XCTAssertEqual(args["takeaways"] as? [String], ["Drop vendor rules"])
+        XCTAssertEqual(args["todos"] as? String, "- [ ] Update docs")
         XCTAssertNotNil(args["markdown"] as? String)
-    }
 
-    func testLinearIssueRequiresTeamDestinationWhileDocumentIsZeroConfig() throws {
-        let payload = KotoMCPPayload(title: "Follow up", summary: "Fix bug.", todos: [], transcript: "", scope: .summaryOnly)
-        let issueTool = KotoMCPTool(name: "save_issue", title: nil, description: "Create Linear issue")
-        XCTAssertThrowsError(
-            try KotoMCPArgumentMapper.buildArguments(kind: .linear, tool: issueTool, payload: payload, destination: nil)
+        // Required non-body argument without a matching field must throw instead of silently filling body text.
+        let strictTool = KotoMCPTool(
+            name: "create_item",
+            inputSchemaJSON: #"{"type":"object","properties":{"title":{"type":"string"},"workspace_id":{"type":"string"}},"required":["title","workspace_id"]}"#
         )
-
-        let docTool = KotoMCPTool(name: "save_document", title: nil, description: "Save Linear doc")
-        let docArgs = try KotoMCPArgumentMapper.buildArguments(kind: .linear, tool: docTool, payload: payload, destination: nil)
-        XCTAssertEqual(docArgs["title"] as? String, "Follow up")
-        XCTAssertEqual(docArgs["private"] as? Bool, true)
+        XCTAssertThrowsError(try KotoMCPArgumentMapper.buildArguments(tool: strictTool, payload: payload, destination: nil)) { error in
+            guard case KotoMCPMappingError.invalidArguments = error else {
+                return XCTFail("Expected KotoMCPMappingError.invalidArguments, got \(error)")
+            }
+        }
     }
 
-    func testReceiptURLExtractionAndBackwardCompatibleSummaryDecoding() throws {
-        let notionJSON = #"{"content":[{"type":"text","text":"{\"pages\":[{\"id\":\"123\",\"url\":\"https://www.notion.so/Weekly-Sync-123\"}]}"}]}"#
-        XCTAssertEqual(KotoMCPSentReceipt.extractURL(fromToolResultJSON: notionJSON), "https://www.notion.so/Weekly-Sync-123")
-
-        let feishuJSON = #"{"content":[{"type":"text","text":"Created doc: https://acme.feishu.cn/docx/doxcn1234567890"}]}"#
-        XCTAssertEqual(KotoMCPSentReceipt.extractURL(fromToolResultJSON: feishuJSON), "https://acme.feishu.cn/docx/doxcn1234567890")
-
-        // Old v0.2.0 JSON without sent_receipts must still decode cleanly
-        let legacyJSON = #"{"title":"Old Meeting","body":"Summary","todos":["A"],"segments":[],"roster":{"bindings":{}}}"#
-        let decoded = try JSONDecoder().decode(KotoMeetingSummary.self, from: Data(legacyJSON.utf8))
-        XCTAssertEqual(decoded.title, "Old Meeting")
-        XCTAssertTrue(decoded.sentReceipts.isEmpty)
-    }
-
-    func testBuildArgumentsJSONAndInvalidArgumentsGuard() throws {
+    func testGenericEmptySchemaFallbackAndJSONValidationGuard() throws {
         let payload = KotoMCPPayload(
             title: "Quick Note",
             summary: "",
@@ -113,13 +93,8 @@ final class KotoMCPKitTests: XCTestCase {
             transcript: "Ship the defensive JSON check.",
             scope: .transcriptOnly
         )
-        let tool = KotoMCPTool(name: "notion-create-pages", title: nil, description: "Create pages")
-        let json = try KotoMCPArgumentMapper.buildArgumentsJSON(
-            kind: .notion,
-            tool: tool,
-            payload: payload,
-            destination: nil
-        )
+        let tool = KotoMCPTool(name: "write_note", description: "Write note")
+        let json = try KotoMCPArgumentMapper.buildArgumentsJSON(tool: tool, payload: payload)
         XCTAssertTrue(json.contains("Quick Note"))
         XCTAssertTrue(json.contains("Ship the defensive JSON check."))
 
@@ -133,5 +108,19 @@ final class KotoMCPKitTests: XCTestCase {
                 return XCTFail("Expected KotoMCPMappingError.invalidArguments, got \(error)")
             }
         }
+    }
+
+    func testReceiptURLExtractionAndBackwardCompatibleDecoding() throws {
+        let nestedJSON = #"{"content":[{"type":"text","text":"{\"items\":[{\"id\":\"123\",\"url\":\"https://app.example.com/pages/Weekly-Sync-123\"}]}"}]}"#
+        XCTAssertEqual(KotoMCPSentReceipt.extractURL(fromToolResultJSON: nestedJSON), "https://app.example.com/pages/Weekly-Sync-123")
+
+        let plainTextJSON = #"{"content":[{"type":"text","text":"Created doc: https://docs.example.com/d/abc123"}]}"#
+        XCTAssertEqual(KotoMCPSentReceipt.extractURL(fromToolResultJSON: plainTextJSON), "https://docs.example.com/d/abc123")
+
+        // Old summary JSON without sent_receipts must decode cleanly.
+        let legacyJSON = #"{"title":"Old Meeting","body":"Summary","todos":["A"],"segments":[],"roster":{"bindings":{}}}"#
+        let decoded = try JSONDecoder().decode(KotoMeetingSummary.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.title, "Old Meeting")
+        XCTAssertTrue(decoded.sentReceipts.isEmpty)
     }
 }

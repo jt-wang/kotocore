@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.7.0
+
+- **Made `KotoSessionKit` MCP strictly vendor-neutral and JSON-Schema-driven (`KotoMCPKit.swift`)**:
+  - Removed `KotoMCPConnectorKind` and all vendor-specific destination URL parsers and argument mappers so KotoCore carries zero product/vendor coupling; host apps own vendor presets and nested schemas
+  - Changed `KotoMCPServerConfig.kind` to an opaque `String` (default `"custom"`) preserving JSON wire compatibility with existing saved configs
+  - Added generic `KotoMCPDestination.generic(input:kind:)`, `KotoMCPPayload.takeaways` (with Markdown bullet rendering) and `effectiveTitle()`, and strict `KotoMCPMappingError.invalidArguments` errors when a required non-body tool parameter is missing
+  - Added defensive `decodeIfPresent` decoders and optional `targetID`/`toolName` fields to `KotoMCPSentReceipt`, plus `KotoMeetingSummary.upsertReceipt(_:)` keyed by `(connectorID, targetID, toolName)`
+- **Hardened `KotoLiveActivityKit` lifecycle and ActivityKit payload budgets (`KotoLiveActivityKit.swift`)**:
+  - Isolated `KotoLiveActivityController` to `@MainActor` with serialized async task chaining so rapid updates and endings never reorder
+  - Verified `activityState == .active` before adopting or updating existing Live Activities and ended prior active instances on `start(...)`
+  - Added UTF-8-safe `KotoLiveState.clampedToBudget(...)` to stay safely within Apple's 4 KB ActivityKit ceiling
+- **Fixed `KotoSessionKit` speaker confirmation, summary versioning, and continuity (`KotoMeetingTimeline.swift`, `KotoSessionKit.swift`)**:
+  - Added defensive decoders to `KotoSpeakerBinding` and `KotoSessionNote`, fixed `confirmed || true` in speaker binding, and preserved legacy unversioned summary text as v1 in `recordVersion(...)`
+  - Wired `pauseSession`/`resumeSession`, `.paused` transition on `handleInterruptionEnded(shouldResume: false)`, and stream cleanup in `KotoSessionContinuity.deinit`
+- **Hardened Go MCP runtime, OAuth security, speaker normalization, and WAL durability (`pkg/kotocore`)**:
+  - Pooled official MCP client sessions by `(endpoint, headers)` with idle TTL and single retry on expired sessions; fixed UTF-8 rune-safe HTTP error clipping
+  - Accepted JSON-RPC notifications (`id == nil`, `notifications/*`) per spec with HTTP `202` / stdio no-op instead of `-32601`
+  - Rejected missing OAuth `state` on URL/query callbacks when `expectedState` is set, preserved prior `refreshToken` when omitted in refresh responses, and set `ReadHeaderTimeout: 10s` on the loopback callback server
+  - Normalized speaker IDs across write/lookup paths, removed `confirmed || true`, hydrated `RevisedText` and confirmed speaker names in `ResolveRefs` and `QuerySessions`, froze committed segment timestamps, enforced `LivePresence` capability checks in `dispatch.go`, and added `File.Sync()` in `FileStorage.Append`
+
 ## v0.6.2
 
 - **Added orthogonal session note, summary versioning, and multi-signal auto-summary primitives to `KotoSessionKit` (`KotoMeetingTimeline.swift`)**:

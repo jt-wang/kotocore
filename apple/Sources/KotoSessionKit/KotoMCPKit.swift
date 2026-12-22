@@ -1,15 +1,5 @@
 import Foundation
 
-/// Connector protocol hint for well-known MCP tool shapes; host apps may use `.custom`
-/// for any generic MCP server without modifying KotoCore.
-public enum KotoMCPConnectorKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case notion
-    case feishu
-    case lark
-    case linear
-    case custom
-}
-
 /// Content scope selected when exporting a note or meeting to an external MCP tool.
 public enum KotoMCPContentScope: String, Codable, CaseIterable, Hashable, Sendable {
     case summaryOnly = "summary_only"
@@ -25,11 +15,12 @@ public enum KotoMCPAuthMode: String, Codable, CaseIterable, Hashable, Sendable {
     case none
 }
 
-/// Target location inside a remote MCP server (e.g. page ID, folder token, wiki node, team ID).
+/// Target location inside a remote MCP server (e.g. parent ID, folder token, channel, project).
+/// Vendor-specific URL parsing belongs in the host app, not in KotoCore.
 public struct KotoMCPDestination: Codable, Hashable, Sendable {
     public var id: String
     public var label: String
-    /// Placement kind understood by the target tool (e.g. `"page_id"`, `"folder_token"`, `"wiki_node"`, `"team"`, `"target"`).
+    /// Placement kind understood by the target tool (e.g. `"parent_id"`, `"folder_token"`, `"target"`).
     public var kind: String
 
     public init(id: String, label: String, kind: String) {
@@ -38,70 +29,11 @@ public struct KotoMCPDestination: Codable, Hashable, Sendable {
         self.kind = kind
     }
 
-    /// Parses user-pasted URLs or raw identifiers into structured destinations.
-    public static func parse(kind: KotoMCPConnectorKind, input: String) -> KotoMCPDestination? {
+    /// Creates a plain generic destination from a trimmed raw identifier.
+    public static func generic(input: String, kind: String = "target") -> KotoMCPDestination? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        switch kind {
-        case .feishu, .lark:
-            if let token = firstMatch(in: trimmed, pattern: #"fldcn[A-Za-z0-9]+"#) {
-                return KotoMCPDestination(id: token, label: token, kind: "folder_token")
-            }
-            if let token = firstMatch(in: trimmed, pattern: #"wikcn[A-Za-z0-9]+"#) {
-                return KotoMCPDestination(id: token, label: token, kind: "wiki_node")
-            }
-            if trimmed.lowercased() == "my_library" {
-                return nil
-            }
-            return KotoMCPDestination(id: trimmed, label: trimmed, kind: "folder_token")
-        case .notion:
-            if let id = extractNotionUUID(from: trimmed) {
-                return KotoMCPDestination(id: id, label: shortLabel(from: trimmed, fallback: id), kind: "page_id")
-            }
-            return KotoMCPDestination(id: trimmed, label: trimmed, kind: "page_id")
-        case .linear:
-            return KotoMCPDestination(id: trimmed, label: trimmed, kind: "team")
-        case .custom:
-            return KotoMCPDestination(id: trimmed, label: trimmed, kind: "target")
-        }
-    }
-
-    private static func extractNotionUUID(from text: String) -> String? {
-        if let dashed = firstMatch(
-            in: text,
-            pattern: #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"#
-        ) {
-            return dashed.lowercased()
-        }
-        if let hex32 = firstMatch(in: text, pattern: #"[0-9a-fA-F]{32}"#) {
-            let s = hex32.lowercased()
-            let i0 = s.startIndex
-            let i8 = s.index(i0, offsetBy: 8)
-            let i12 = s.index(i8, offsetBy: 4)
-            let i16 = s.index(i12, offsetBy: 4)
-            let i20 = s.index(i16, offsetBy: 4)
-            return "\(s[i0..<i8])-\(s[i8..<i12])-\(s[i12..<i16])-\(s[i16..<i20])-\(s[i20...])"
-        }
-        return nil
-    }
-
-    private static func shortLabel(from raw: String, fallback: String) -> String {
-        if let url = URL(string: raw), let slug = url.pathComponents.last, !slug.isEmpty, slug != "/" {
-            let cleaned = slug.replacingOccurrences(of: #"-[0-9a-fA-F]{32}$"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: "-", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty { return cleaned }
-        }
-        return fallback
-    }
-
-    private static func firstMatch(in text: String, pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-              let swiftRange = Range(match.range, in: text)
-        else { return nil }
-        return String(text[swiftRange])
+        return KotoMCPDestination(id: trimmed, label: trimmed, kind: kind)
     }
 }
 
@@ -131,15 +63,14 @@ public struct KotoMCPTool: Codable, Hashable, Identifiable, Sendable {
         self.destructiveHint = destructiveHint
     }
 
-    /// Human-readable English action key derived from raw MCP tool slugs so consumer
-    /// surfaces never leak protocol identifiers like `notion-create-pages` or `create-doc`.
+    /// Human-readable English action key derived from generic MCP tool names or titles
+    /// so consumer surfaces avoid leaking raw tool slugs when a clearer label applies.
     public var friendlyActionKey: String {
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let lower = name.lowercased()
         switch lower {
-        case "notion-create-pages", "create-pages":
-            return "Create page"
-        case "notion-create-meeting-note":
-            return "Create meeting note"
         case "create-doc", "docx-create", "create_doc":
             return "Create cloud doc"
         case "update-doc", "update_doc":
@@ -148,10 +79,9 @@ public struct KotoMCPTool: Codable, Hashable, Identifiable, Sendable {
             return "Create issue"
         case "save_document", "create_document":
             return "Create document"
+        case "create-pages", "create_page", "create-page":
+            return "Create page"
         default:
-            if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return title
-            }
             if lower.contains("create") && lower.contains("doc") { return "Create cloud doc" }
             if lower.contains("create") && lower.contains("page") { return "Create page" }
             if lower.contains("create") && lower.contains("issue") { return "Create issue" }
@@ -183,10 +113,12 @@ public struct KotoMCPTool: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// Persisted (non-secret) configuration for one connected or custom MCP server.
+/// `kind` is an opaque host-defined string (defaults to `"custom"`) so KotoCore stays
+/// vendor-neutral while preserving wire compatibility with existing saved configs.
 /// Secrets (OAuth tokens, Bearer tokens, custom header tokens) MUST live in Keychain.
 public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
     public var id: String
-    public var kind: KotoMCPConnectorKind
+    public var kind: String
     public var name: String
     public var endpoint: String
     public var authMode: KotoMCPAuthMode
@@ -203,7 +135,7 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
 
     public init(
         id: String,
-        kind: KotoMCPConnectorKind = .custom,
+        kind: String = "custom",
         name: String,
         endpoint: String,
         authMode: KotoMCPAuthMode = .oauth,
@@ -244,7 +176,7 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        kind = try c.decodeIfPresent(KotoMCPConnectorKind.self, forKey: .kind) ?? .custom
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "custom"
         name = try c.decode(String.self, forKey: .name)
         endpoint = try c.decode(String.self, forKey: .endpoint)
         authMode = try c.decodeIfPresent(KotoMCPAuthMode.self, forKey: .authMode) ?? .oauth
@@ -280,6 +212,7 @@ public struct KotoMCPServerConfig: Codable, Hashable, Identifiable, Sendable {
 public struct KotoMCPPayload: Hashable, Sendable {
     public var title: String
     public var summary: String
+    public var takeaways: [String]
     public var todos: [String]
     public var transcript: String
     public var recordedAt: Date
@@ -288,6 +221,7 @@ public struct KotoMCPPayload: Hashable, Sendable {
     public init(
         title: String,
         summary: String,
+        takeaways: [String] = [],
         todos: [String] = [],
         transcript: String = "",
         recordedAt: Date = Date(),
@@ -295,20 +229,24 @@ public struct KotoMCPPayload: Hashable, Sendable {
     ) {
         self.title = title
         self.summary = summary
+        self.takeaways = takeaways
         self.todos = todos
         self.transcript = transcript
         self.recordedAt = recordedAt
         self.scope = scope
     }
 
-    /// Renders target-aware Markdown. Strips leading `# Title` when the target platform
-    /// accepts a dedicated title field so documents never render duplicate H1 headings.
+    /// Renders Markdown from the payload. Strips a matching leading `# Title` when the
+    /// target tool accepts a dedicated title field to avoid duplicate H1 headings.
     public func renderMarkdown(stripLeadingHeading: Bool = true) -> String {
         var sections: [String] = []
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSummary = stripLeadingHeading
             ? Self.stripLeadingHeading(summary, matching: cleanTitle)
             : summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTakeaways = takeaways
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         let cleanTodos = todos
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -317,6 +255,10 @@ public struct KotoMCPPayload: Hashable, Sendable {
         if scope != .transcriptOnly {
             if !cleanSummary.isEmpty {
                 sections.append(cleanSummary)
+            }
+            if !cleanTakeaways.isEmpty {
+                let bulletBlock = cleanTakeaways.map { "- \($0)" }.joined(separator: "\n")
+                sections.append(bulletBlock)
             }
             if !cleanTodos.isEmpty {
                 let todoBlock = cleanTodos.map { "- [ ] \($0)" }.joined(separator: "\n")
@@ -334,6 +276,15 @@ public struct KotoMCPPayload: Hashable, Sendable {
             sections.append(cleanTranscript)
         }
         return sections.joined(separator: "\n\n")
+    }
+
+    /// Returns a display title, falling back to a timestamped generic label when empty.
+    public func effectiveTitle() -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return "Voice Note \(df.string(from: recordedAt))"
     }
 
     private static func stripLeadingHeading(_ text: String, matching title: String) -> String {
@@ -370,8 +321,17 @@ public enum KotoMCPMappingError: Error, LocalizedError, Equatable {
     }
 }
 
-/// JSON-Schema-driven + well-known-tool argument builder for MCP `tools/call`.
+/// Strictly JSON-Schema-driven generic argument builder for MCP `tools/call`.
+/// Host apps handle any vendor-specific nested tool shapes outside KotoCore.
 public enum KotoMCPArgumentMapper {
+    private static let genericDestinationKeys: Set<String> = [
+        "folder_token", "parent_id", "page_id", "team", "project",
+        "target", "destination", "destination_id", "parent",
+    ]
+    private static let bodyFallbackKeys: Set<String> = [
+        "markdown", "content", "body", "text", "description", "note", "message", "input", "prompt",
+    ]
+
     /// Safely encodes an MCP tool arguments dictionary into a UTF-8 JSON string without
     /// risking an uncatchable Objective-C `NSInvalidArgumentException`.
     public static func encodeArgumentsJSON(_ args: [String: Any]) throws -> String {
@@ -385,126 +345,39 @@ public enum KotoMCPArgumentMapper {
         return json
     }
 
-    /// Builds MCP `tools/call` arguments and safely serializes them directly to a JSON string.
+    /// Builds MCP `tools/call` arguments from the tool's JSON Schema and safely serializes them to JSON.
     public static func buildArgumentsJSON(
-        kind: KotoMCPConnectorKind,
         tool: KotoMCPTool,
         payload: KotoMCPPayload,
-        destination: KotoMCPDestination?
+        destination: KotoMCPDestination? = nil
     ) throws -> String {
-        let args = try buildArguments(kind: kind, tool: tool, payload: payload, destination: destination)
+        let args = try buildArguments(tool: tool, payload: payload, destination: destination)
         return try encodeArgumentsJSON(args)
     }
 
+    /// Maps `payload` and optional `destination` onto a flat JSON Schema described by `tool.inputSchemaJSON`.
     public static func buildArguments(
-        kind: KotoMCPConnectorKind,
         tool: KotoMCPTool,
         payload: KotoMCPPayload,
-        destination: KotoMCPDestination?
+        destination: KotoMCPDestination? = nil
     ) throws -> [String: Any] {
-        let title = effectiveTitle(for: payload)
+        let title = payload.effectiveTitle()
         let body = payload.renderMarkdown(stripLeadingHeading: true)
-        let lowerTool = tool.name.lowercased()
-
-        // 1. Official Notion MCP tool shapes
-        if kind == .notion || lowerTool == "notion-create-pages" || lowerTool == "notion-create-meeting-note" {
-            if lowerTool == "notion-create-meeting-note" {
-                var args: [String: Any] = [
-                    "title": title,
-                    "content": body,
-                ]
-                if let destination, !destination.id.isEmpty {
-                    let key = destination.kind.isEmpty ? "page_id" : destination.kind
-                    args["parent"] = [key: destination.id]
-                }
-                return args
-            }
-            var args: [String: Any] = [
-                "pages": [
-                    [
-                        "properties": ["title": title],
-                        "content": body,
-                    ]
-                ],
-                "allow_async": false,
-            ]
-            if let destination, !destination.id.isEmpty {
-                let key = destination.kind.isEmpty ? "page_id" : destination.kind
-                args["parent"] = [key: destination.id]
-            } else {
-                args["creation_mode"] = "draft"
-            }
-            return args
-        }
-
-        // 2. Official Linear MCP tool shapes
-        if kind == .linear || lowerTool == "save_issue" || lowerTool == "save_document" {
-            if lowerTool == "save_issue" {
-                guard let destination, !destination.id.isEmpty else {
-                    throw KotoMCPMappingError.missingDestination("Select a Linear team in connector settings before creating an issue.")
-                }
-                return [
-                    "title": title,
-                    "description": body,
-                    "team": destination.id,
-                ]
-            }
-            var args: [String: Any] = [
-                "title": title,
-                "content": body,
-            ]
-            if let destination, !destination.id.isEmpty {
-                args["project"] = destination.id
-            } else {
-                args["private"] = true
-            }
-            return args
-        }
-
-        // 3. Official Feishu / Lark MCP tool shapes (schema-verified)
         let schemaProps = parseSchemaProperties(tool.inputSchemaJSON)
-        if kind == .feishu || kind == .lark {
-            var args: [String: Any] = [:]
-            let titleKey = firstMatchingKey(in: schemaProps, candidates: ["title", "name", "doc_title"]) ?? "title"
-            let bodyKey = firstMatchingKey(in: schemaProps, candidates: ["markdown", "content", "body", "text"]) ?? "markdown"
-            args[titleKey] = title
-            args[bodyKey] = body
-            if let destination, !destination.id.isEmpty {
-                let locKey = destination.kind.isEmpty ? "folder_token" : destination.kind
-                if schemaProps.isEmpty || schemaProps[locKey] != nil {
-                    args[locKey] = destination.id
-                }
-            }
-            return args
-        }
+        let required = parseSchemaRequired(tool.inputSchemaJSON)
 
-        // 4. Generic MCP flat-schema mapper
-        return buildGenericArguments(
-            title: title,
-            body: body,
-            payload: payload,
-            destination: destination,
-            schemaProps: schemaProps,
-            required: parseSchemaRequired(tool.inputSchemaJSON)
-        )
-    }
-
-    private static func buildGenericArguments(
-        title: String,
-        body: String,
-        payload: KotoMCPPayload,
-        destination: KotoMCPDestination?,
-        schemaProps: [String: [String: Any]],
-        required: [String]
-    ) -> [String: Any] {
         if schemaProps.isEmpty {
             return ["title": title, "content": body]
         }
+
         var args: [String: Any] = [:]
         let iso = ISO8601DateFormatter().string(from: payload.recordedAt)
+        let destKind = destination?.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
         for (key, prop) in schemaProps {
             let lower = key.lowercased()
-            let typeName = (prop["type"] as? String)?.lowercased() ?? "string"
+            let rawType = (prop["type"] as? String)?.lowercased()
+            let typeName = rawType ?? "string"
             switch lower {
             case "title", "name", "subject", "heading":
                 args[key] = title
@@ -512,6 +385,12 @@ public enum KotoMCPArgumentMapper {
                 args[key] = body
             case "summary":
                 args[key] = payload.summary.isEmpty ? body : payload.summary
+            case "takeaways", "highlights", "key_points":
+                if typeName == "array" {
+                    args[key] = payload.takeaways
+                } else {
+                    args[key] = payload.takeaways.map { "- \($0)" }.joined(separator: "\n")
+                }
             case "transcript":
                 args[key] = payload.transcript
             case "date", "created_at", "timestamp":
@@ -522,33 +401,31 @@ public enum KotoMCPArgumentMapper {
                 } else {
                     args[key] = payload.todos.map { "- [ ] \($0)" }.joined(separator: "\n")
                 }
-            case "folder_token", "parent_id", "page_id", "team", "project", "target":
-                if let destination, !destination.id.isEmpty {
+            default:
+                if let destination, !destination.id.isEmpty,
+                   rawType == nil || typeName == "string",
+                   ((!destKind.isEmpty && lower == destKind) || genericDestinationKeys.contains(lower))
+                {
                     args[key] = destination.id
                 }
-            default:
-                break
             }
         }
+
         for reqKey in required where args[reqKey] == nil {
+            let lowerReq = reqKey.lowercased()
             let typeName = (schemaProps[reqKey]?["type"] as? String)?.lowercased() ?? "string"
-            if typeName == "string" {
+            if typeName == "string" && bodyFallbackKeys.contains(lowerReq) {
                 args[reqKey] = body
+            } else {
+                throw KotoMCPMappingError.invalidArguments("Missing required MCP tool argument '\(reqKey)'.")
             }
         }
+
         if args.isEmpty {
             args["title"] = title
             args["content"] = body
         }
         return args
-    }
-
-    private static func effectiveTitle(for payload: KotoMCPPayload) -> String {
-        let trimmed = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        return "Voice Note \(df.string(from: payload.recordedAt))"
     }
 
     private static func parseSchemaProperties(_ json: String?) -> [String: [String: Any]] {
@@ -566,13 +443,6 @@ public enum KotoMCPArgumentMapper {
         else { return [] }
         return req
     }
-
-    private static func firstMatchingKey(in props: [String: [String: Any]], candidates: [String]) -> String? {
-        for c in candidates {
-            if props[c] != nil { return c }
-        }
-        return nil
-    }
 }
 
 /// Persistent provenance receipt stored on a recording/meeting once exported to an MCP server.
@@ -580,6 +450,8 @@ public struct KotoMCPSentReceipt: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var connectorID: String
     public var connectorName: String
+    public var targetID: String?
+    public var toolName: String?
     public var targetLabel: String
     public var url: String?
     public var sentAt: Date
@@ -588,6 +460,8 @@ public struct KotoMCPSentReceipt: Codable, Hashable, Identifiable, Sendable {
         id: String = UUID().uuidString,
         connectorID: String,
         connectorName: String,
+        targetID: String? = nil,
+        toolName: String? = nil,
         targetLabel: String = "",
         url: String? = nil,
         sentAt: Date = Date()
@@ -595,12 +469,30 @@ public struct KotoMCPSentReceipt: Codable, Hashable, Identifiable, Sendable {
         self.id = id
         self.connectorID = connectorID
         self.connectorName = connectorName
+        self.targetID = targetID
+        self.toolName = toolName
         self.targetLabel = targetLabel
         self.url = url
         self.sentAt = sentAt
     }
 
-    /// Extracts a clickable document/page/issue URL from an MCP `tools/call` JSON result.
+    enum CodingKeys: String, CodingKey {
+        case id, connectorID, connectorName, targetID, toolName, targetLabel, url, sentAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.connectorID = try c.decodeIfPresent(String.self, forKey: .connectorID) ?? ""
+        self.connectorName = try c.decodeIfPresent(String.self, forKey: .connectorName) ?? ""
+        self.targetID = try c.decodeIfPresent(String.self, forKey: .targetID)
+        self.toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+        self.targetLabel = try c.decodeIfPresent(String.self, forKey: .targetLabel) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+        self.sentAt = try c.decodeIfPresent(Date.self, forKey: .sentAt) ?? Date()
+    }
+
+    /// Extracts a clickable HTTPS URL from an MCP `tools/call` JSON result.
     public static func extractURL(fromToolResultJSON json: String) -> String? {
         if let data = json.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data)

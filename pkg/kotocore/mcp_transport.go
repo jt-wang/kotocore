@@ -31,8 +31,12 @@ func (st *Store) MCPHTTPHandler() http.Handler {
 		if sid == "" {
 			sid = fmt.Sprintf("koto-mcp-%d", mcpHTTPSessionSeq.Add(1))
 		}
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Mcp-Session-Id", sid)
+		if resp.JSONRPC == "" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 }
@@ -49,6 +53,9 @@ func (st *Store) ServeMCPStdio(r io.Reader, w io.Writer) error {
 			continue
 		}
 		resp := st.HandleMcpRPC([]byte(line))
+		if resp.JSONRPC == "" {
+			continue
+		}
 		if err := enc.Encode(resp); err != nil {
 			return err
 		}

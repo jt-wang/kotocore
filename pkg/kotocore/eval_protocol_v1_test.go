@@ -240,7 +240,7 @@ func TestEvalE10_CommitHorizonSpeakerRosterMultiThreadAndMediaLifecycle(t *testi
 	if recGet.Session.AudioStatus != AudioStatusPruned {
 		t.Fatalf("recovered audio_status mismatch: %q", recGet.Session.AudioStatus)
 	}
-	if len(recGet.Speakers) != 1 || recGet.Speakers["S1"].DisplayName != "Richard (Host)" {
+	if len(recGet.Speakers) != 1 || recGet.Speakers["s1"].DisplayName != "Richard (Host)" {
 		t.Fatalf("recovered speakers mismatch: %+v", recGet.Speakers)
 	}
 	// Only finalized/committed segments are flushed to WAL (never thrashing disk on ephemeral ASR drafts).

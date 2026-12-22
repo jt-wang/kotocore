@@ -313,7 +313,15 @@ func RefreshMcpOAuthToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return postOAuthTokenForm(ctx, client, tokenEndpoint, form)
+	tokens, err := postOAuthTokenForm(ctx, client, tokenEndpoint, form)
+	if err != nil {
+		return McpOAuthTokens{}, err
+	}
+	// Preserve existing refresh token if authorization server omits it in refresh response.
+	if strings.TrimSpace(tokens.RefreshToken) == "" {
+		tokens.RefreshToken = refreshToken
+	}
+	return tokens, nil
 }
 
 func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint string, form url.Values) (McpOAuthTokens, error) {
@@ -356,6 +364,7 @@ func ParseOAuthCallbackInput(raw, expectedState string) (string, string, error) 
 		return "", "", fmt.Errorf("empty authorization callback")
 	}
 	var code, state, errMsg string
+	var isBareCode bool
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
 		if err != nil {
@@ -383,6 +392,7 @@ func ParseOAuthCallbackInput(raw, expectedState string) (string, string, error) 
 		state = strings.TrimSpace(parts[1])
 	} else {
 		code = trimmed
+		isBareCode = true
 	}
 
 	if errMsg != "" {
@@ -391,8 +401,12 @@ func ParseOAuthCallbackInput(raw, expectedState string) (string, string, error) 
 	if strings.TrimSpace(code) == "" {
 		return "", "", fmt.Errorf("callback missing authorization code")
 	}
-	if expectedState != "" && state != "" && state != expectedState {
-		return "", "", fmt.Errorf("OAuth state mismatch")
+	if expectedState != "" && state != expectedState {
+		if isBareCode && state == "" {
+			// Bare manually-pasted code carries no state parameter.
+		} else {
+			return "", "", fmt.Errorf("OAuth state mismatch")
+		}
 	}
 	return code, state, nil
 }
@@ -458,7 +472,7 @@ func StartMcpLoopbackServer(callbackPath, expectedState string) (*McpLoopbackCal
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, loopbackHTML("Connected. Returning to app…"))
 	})
-	cb.server = &http.Server{Handler: mux}
+	cb.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = cb.server.Serve(ln) }()
 	return cb, nil
 }

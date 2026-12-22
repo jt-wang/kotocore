@@ -194,6 +194,17 @@ public struct KotoSpeakerBinding: Codable, Hashable, Sendable {
         case remember
         case updatedAtMs = "updated_at_ms"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.speakerID = KotoSpeakerNormalizer.normalize(try c.decodeIfPresent(String.self, forKey: .speakerID) ?? "")
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.suggestedName = try c.decodeIfPresent(String.self, forKey: .suggestedName) ?? ""
+        self.confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        self.confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+        self.remember = try c.decodeIfPresent(Bool.self, forKey: .remember) ?? false
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
 }
 
 /// Pure-Swift session speaker roster enforcing `kotocore/1` speaker binding invariants.
@@ -240,7 +251,7 @@ public struct KotoSpeakerRoster: Codable, Hashable, Sendable {
             displayName: trimmed,
             suggestedName: prev?.suggestedName ?? "",
             confidence: prev?.confidence ?? 0,
-            confirmed: confirmed || true,
+            confirmed: confirmed,
             remember: remember
         )
     }
@@ -529,6 +540,15 @@ public struct KotoSessionNote: Codable, Hashable, Sendable, Identifiable {
         case text
         case anchorSegmentID = "anchor_segment_id"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.timestampMs = max(0, try c.decodeIfPresent(Int64.self, forKey: .timestampMs) ?? 0)
+        self.kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .bookmark
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.anchorSegmentID = try c.decodeIfPresent(String.self, forKey: .anchorSegmentID)
+    }
 }
 
 /// Immutable version snapshot of a generated summary so users can regenerate with a different
@@ -666,6 +686,24 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         createdAt: Date = Date(),
         maxVersions: Int = 5
     ) -> KotoSummaryVersion {
+        // Preserve legacy unversioned summary text as v1 before recording a new version.
+        if versions.isEmpty {
+            let legacyHasContent = !self.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !self.takeaways.isEmpty
+                || !self.todos.isEmpty
+            if legacyHasContent {
+                versions.append(
+                    KotoSummaryVersion(
+                        version: 1,
+                        title: self.title,
+                        body: self.body,
+                        takeaways: self.takeaways,
+                        todos: self.todos,
+                        createdAt: self.generatedAt ?? createdAt
+                    )
+                )
+            }
+        }
         let nextNum = (versions.map(\.version).max() ?? 0) + 1
         let snap = KotoSummaryVersion(
             version: nextNum,
@@ -702,6 +740,19 @@ public struct KotoMeetingSummary: Codable, Hashable, Sendable {
         self.generatedAt = snap.createdAt
         self.activeVersionID = snap.id
         return true
+    }
+
+    /// Upserts a sent receipt keyed by `(connectorID, targetID, toolName)` so sending to
+    /// multiple pages/tools on the same connector preserves distinct provenance chips.
+    public mutating func upsertReceipt(_ receipt: KotoMCPSentReceipt) {
+        let targetKey = receipt.targetID ?? ""
+        let toolKey = receipt.toolName ?? ""
+        sentReceipts.removeAll { existing in
+            existing.connectorID == receipt.connectorID
+                && (existing.targetID ?? "") == targetKey
+                && (existing.toolName ?? "") == toolKey
+        }
+        sentReceipts.append(receipt)
     }
 
     public func markdownSummary() -> String {

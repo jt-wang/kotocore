@@ -72,8 +72,10 @@ func (fs *FileStorage) Append(rec StorageRecord) error {
 	if fs.file == nil {
 		return fmt.Errorf("file storage closed")
 	}
-	_, err = fs.file.Write(b)
-	return err
+	if _, err = fs.file.Write(b); err != nil {
+		return err
+	}
+	return fs.file.Sync()
 }
 
 func (fs *FileStorage) LoadAll() ([]StorageRecord, RecoveryStats, error) {

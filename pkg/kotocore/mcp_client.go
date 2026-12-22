@@ -3,12 +3,15 @@ package kotocore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -114,10 +117,7 @@ func (r *mcpHeaderRecorder) RoundTrip(req *http.Request) (*http.Response, error)
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		if req.Method != http.MethodDelete {
-			snippet := string(body)
-			if len(snippet) > 400 {
-				snippet = snippet[:400]
-			}
+			snippet := clipUTF8Runes(string(body), 400)
 			r.mu.Lock()
 			r.lastErr = &McpHTTPError{
 				StatusCode:      resp.StatusCode,
@@ -145,6 +145,110 @@ func (r *mcpHeaderRecorder) recordedError() *McpHTTPError {
 type limitedReadCloser struct {
 	io.Reader
 	io.Closer
+}
+
+func clipUTF8Runes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(maxBytes)
+	for _, r := range s {
+		if out.Len()+len(string(r)) > maxBytes {
+			break
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+type pooledMcpEntry struct {
+	session  *mcp.ClientSession
+	recorder *mcpHeaderRecorder
+	lastUsed time.Time
+}
+
+var (
+	mcpPoolMu      sync.Mutex
+	mcpSessionPool = map[string]*pooledMcpEntry{}
+)
+
+const (
+	mcpSessionIdleTTL = 5 * time.Minute
+	mcpSessionMaxPool = 16
+)
+
+func mcpPoolKey(endpoint string, headers map[string]string) string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, strings.TrimSpace(endpoint))
+	_, _ = io.WriteString(h, "\x00")
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		_, _ = io.WriteString(h, strings.ToLower(k))
+		_, _ = io.WriteString(h, "=")
+		_, _ = io.WriteString(h, headers[k])
+		_, _ = io.WriteString(h, "\x00")
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func acquireMcpSession(ctx context.Context, req McpRemoteReq) (*mcp.ClientSession, *mcpHeaderRecorder, string, bool, error) {
+	key := mcpPoolKey(req.Endpoint, req.Headers)
+	now := time.Now()
+	mcpPoolMu.Lock()
+	for k, e := range mcpSessionPool {
+		if now.Sub(e.lastUsed) > mcpSessionIdleTTL {
+			_ = e.session.Close()
+			delete(mcpSessionPool, k)
+		}
+	}
+	if existing, ok := mcpSessionPool[key]; ok {
+		existing.lastUsed = now
+		existing.recorder.mu.Lock()
+		existing.recorder.lastErr = nil
+		existing.recorder.mu.Unlock()
+		mcpPoolMu.Unlock()
+		return existing.session, existing.recorder, key, true, nil
+	}
+	mcpPoolMu.Unlock()
+
+	session, recorder, err := connectOfficialMcp(ctx, req)
+	if err != nil {
+		return nil, nil, key, false, err
+	}
+	mcpPoolMu.Lock()
+	if len(mcpSessionPool) >= mcpSessionMaxPool {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, e := range mcpSessionPool {
+			if oldestKey == "" || e.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = e.lastUsed
+			}
+		}
+		if oldestKey != "" {
+			_ = mcpSessionPool[oldestKey].session.Close()
+			delete(mcpSessionPool, oldestKey)
+		}
+	}
+	mcpSessionPool[key] = &pooledMcpEntry{session: session, recorder: recorder, lastUsed: time.Now()}
+	mcpPoolMu.Unlock()
+	return session, recorder, key, false, nil
+}
+
+func evictMcpSession(key string, target *mcp.ClientSession) {
+	mcpPoolMu.Lock()
+	if existing, ok := mcpSessionPool[key]; ok && existing.session == target {
+		delete(mcpSessionPool, key)
+	}
+	mcpPoolMu.Unlock()
+	if target != nil {
+		_ = target.Close()
+	}
 }
 
 func connectOfficialMcp(ctx context.Context, req McpRemoteReq) (*mcp.ClientSession, *mcpHeaderRecorder, error) {
@@ -228,12 +332,27 @@ func CallRemoteMcp(req McpRemoteReq) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, recorder, err := connectOfficialMcp(ctx, req)
-	if err != nil {
-		return nil, err
+	// Retry once on a fresh handshake if a pooled session expired on the server side.
+	for attempt := 0; attempt < 2; attempt++ {
+		session, recorder, poolKey, reused, err := acquireMcpSession(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		res, callErr := invokeRemoteMcpOnSession(ctx, session, recorder, method, req.Params)
+		if callErr == nil {
+			return res, nil
+		}
+		evictMcpSession(poolKey, session)
+		var httpErr *McpHTTPError
+		isAuthErr := errors.As(callErr, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+		if !reused || isAuthErr || attempt == 1 {
+			return nil, callErr
+		}
 	}
-	defer session.Close()
+	return nil, fmt.Errorf("mcp call failed")
+}
 
+func invokeRemoteMcpOnSession(ctx context.Context, session *mcp.ClientSession, recorder *mcpHeaderRecorder, method string, params map[string]any) (map[string]any, error) {
 	sid := session.ID()
 	switch method {
 	case "initialize":
@@ -261,11 +380,11 @@ func CallRemoteMcp(req McpRemoteReq) (map[string]any, error) {
 		}
 		return map[string]any{"session_id": sid, "result": resMap}, nil
 	case "tools/call":
-		name, _ := req.Params["name"].(string)
+		name, _ := params["name"].(string)
 		if strings.TrimSpace(name) == "" {
 			return nil, fmt.Errorf("tool name is required")
 		}
-		args := req.Params["arguments"]
+		args := params["arguments"]
 		if args == nil {
 			args = map[string]any{}
 		}
@@ -316,42 +435,53 @@ func ListRemoteMcpTools(req McpRemoteReq) ([]McpRemoteTool, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, recorder, err := connectOfficialMcp(ctx, req)
-	if err != nil {
-		return nil, "", err
+	for attempt := 0; attempt < 2; attempt++ {
+		session, recorder, poolKey, reused, err := acquireMcpSession(ctx, req)
+		if err != nil {
+			return nil, "", err
+		}
+		tools := make([]McpRemoteTool, 0, 16)
+		var iterFail error
+		for t, iterErr := range session.Tools(ctx, &mcp.ListToolsParams{}) {
+			if iterErr != nil {
+				iterFail = wrapRecordedError(recorder, iterErr)
+				break
+			}
+			if t == nil || strings.TrimSpace(t.Name) == "" {
+				continue
+			}
+			item := McpRemoteTool{
+				Name:        strings.TrimSpace(t.Name),
+				Title:       strings.TrimSpace(t.Title),
+				Description: strings.TrimSpace(t.Description),
+			}
+			if t.InputSchema != nil {
+				if raw, err := json.Marshal(t.InputSchema); err == nil {
+					item.InputSchema = raw
+				}
+			}
+			if t.Annotations != nil {
+				if item.Title == "" {
+					item.Title = strings.TrimSpace(t.Annotations.Title)
+				}
+				item.ReadOnlyHint = t.Annotations.ReadOnlyHint
+				if t.Annotations.DestructiveHint != nil {
+					item.DestructiveHint = *t.Annotations.DestructiveHint
+				}
+			}
+			tools = append(tools, item)
+		}
+		if iterFail == nil {
+			return tools, session.ID(), nil
+		}
+		evictMcpSession(poolKey, session)
+		var httpErr *McpHTTPError
+		isAuthErr := errors.As(iterFail, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+		if !reused || isAuthErr || attempt == 1 {
+			return nil, "", iterFail
+		}
 	}
-	defer session.Close()
-
-	tools := make([]McpRemoteTool, 0, 16)
-	for t, iterErr := range session.Tools(ctx, &mcp.ListToolsParams{}) {
-		if iterErr != nil {
-			return nil, "", wrapRecordedError(recorder, iterErr)
-		}
-		if t == nil || strings.TrimSpace(t.Name) == "" {
-			continue
-		}
-		item := McpRemoteTool{
-			Name:        strings.TrimSpace(t.Name),
-			Title:       strings.TrimSpace(t.Title),
-			Description: strings.TrimSpace(t.Description),
-		}
-		if t.InputSchema != nil {
-			if raw, err := json.Marshal(t.InputSchema); err == nil {
-				item.InputSchema = raw
-			}
-		}
-		if t.Annotations != nil {
-			if item.Title == "" {
-				item.Title = strings.TrimSpace(t.Annotations.Title)
-			}
-			item.ReadOnlyHint = t.Annotations.ReadOnlyHint
-			if t.Annotations.DestructiveHint != nil {
-				item.DestructiveHint = *t.Annotations.DestructiveHint
-			}
-		}
-		tools = append(tools, item)
-	}
-	return tools, session.ID(), nil
+	return nil, "", fmt.Errorf("mcp tools/list failed")
 }
 
 // CallRemoteMcpTool invokes tools/call on a remote MCP server via the official SDK.
